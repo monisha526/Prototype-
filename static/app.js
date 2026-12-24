@@ -1,0 +1,1242 @@
+/* BriefReady v2.1 — Plain JS Frontend (no React, no API keys in client code) */
+
+const $ = (id) => document.getElementById(id);
+
+let currentAnalysis = null;
+let currentUser = null;
+let presets = [];
+
+function getApiToken() {
+  return sessionStorage.getItem("briefready_api_token") || "";
+}
+
+function getSessionToken() {
+  return localStorage.getItem("briefready_session_token") || "";
+}
+
+function setSessionToken(tok) {
+  if (tok) localStorage.setItem("briefready_session_token", tok);
+  else localStorage.removeItem("briefready_session_token");
+}
+
+function authHeaders(extra = {}) {
+  const headers = { ...extra };
+  const apiToken = getApiToken();
+  if (apiToken) headers.Authorization = `Bearer ${apiToken}`;
+  const sessionToken = getSessionToken();
+  if (sessionToken) headers["X-Session-Token"] = sessionToken;
+  return headers;
+}
+
+function handleAuthFailure(message, { openModal = true } = {}) {
+  const msg = String(message || "Your session has expired. Please sign in again.");
+  if (msg.toLowerCase().includes("bearer")) {
+    $("authBar")?.classList.remove("hidden");
+    return;
+  }
+  setSessionToken("");
+  if (typeof applyUserRoleUI === "function" && currentUser) {
+    applyUserRoleUI(null);
+  }
+  if ($("authError")) $("authError").textContent = msg;
+  if (openModal) $("loginModal")?.classList.remove("hidden");
+}
+window.handleAuthFailure = handleAuthFailure;
+
+async function apiFetch(url, options = {}) {
+  const opts = {
+    ...options,
+    credentials: "include",
+    headers: authHeaders(options.headers || {}),
+  };
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    const detail = data.detail || "Unauthorized — please sign in to continue.";
+    handleAuthFailure(detail, { openModal: true });
+    throw new Error(detail);
+  }
+  if (!res.ok) {
+    throw new Error(data.detail || `Request failed (${res.status}).`);
+  }
+  return data;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function safeUrl(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  if (s.startsWith("/api/files/") || s.startsWith("/static/")) return s;
+  try {
+    const parsed = new URL(s, window.location.origin);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+  } catch (_) {}
+  return "";
+}
+
+async function downloadAuthenticatedFile(url, fallbackName = "download") {
+  const cleanUrl = safeUrl(url);
+  if (!cleanUrl) {
+    alert("Invalid file link blocked for security.");
+    return;
+  }
+  try {
+    const res = await fetch(cleanUrl, { credentials: "include", headers: authHeaders() });
+    if (res.status === 401) {
+      const err = await res.json().catch(() => ({}));
+      const msg = err.detail || "Please sign in to download this file.";
+      handleAuthFailure(msg, { openModal: true });
+      throw new Error(msg);
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `Download failed (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = String(fallbackName || "download").replace(/[\/\\]+/g, "_");
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+function copyText(text, btn, defaultLabel) {
+  const done = () => {
+    btn.textContent = "✓ Copied";
+    setTimeout(() => (btn.textContent = defaultLabel), 1500);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function fallbackCopy(text, cb) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  document.body.removeChild(ta);
+  cb();
+}
+
+/* ---------- Navigation & Tabs ---------- */
+
+function showView(view) {
+  const views = {
+    analyze: ["viewAnalyze", "navAnalyze"],
+    workflow: ["viewWorkflow", "navWorkflow"],
+    history: ["viewHistory", "navHistory"],
+    marketplace: ["viewMarketplace", "navMarketplace"],
+    client_dash: ["viewClientDash", "navClientDash"],
+    freelancer_dash: ["viewFreelancerDash", "navFreelancerDash"],
+    messages: ["viewMessages", "navMessages"],
+    admin_dash: ["viewAdminDash", "navAdminDash"],
+  };
+  Object.entries(views).forEach(([key, [vid, nid]]) => {
+    $(vid)?.classList.toggle("hidden", view !== key);
+    $(nid)?.classList.toggle("active", view === key);
+  });
+  if (view === "history") loadProjectHistory();
+  if (view === "workflow") window.BriefReadyWorkflow?.load();
+  if (view === "marketplace") window.BriefReadyMarketplace?.loadMarketplace();
+  if (view === "client_dash") window.BriefReadyMarketplace?.loadClientDashboard();
+  if (view === "freelancer_dash") window.BriefReadyMarketplace?.loadFreelancerDashboard();
+  if (view === "messages") window.BriefReadyMarketplace?.loadConversations();
+  if (view === "admin_dash") window.BriefReadyMarketplace?.loadAdminDashboard();
+}
+
+function activateTab(tabId) {
+  document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
+  document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === tabId));
+}
+
+$("navAnalyze").addEventListener("click", () => showView("analyze"));
+$("navWorkflow")?.addEventListener("click", () => showView("workflow"));
+$("navHistory").addEventListener("click", () => showView("history"));
+$("navMarketplace")?.addEventListener("click", () => showView("marketplace"));
+$("navClientDash")?.addEventListener("click", () => showView("client_dash"));
+$("navFreelancerDash")?.addEventListener("click", () => showView("freelancer_dash"));
+$("navMessages")?.addEventListener("click", () => showView("messages"));
+$("navAdminDash")?.addEventListener("click", () => showView("admin_dash"));
+$("refreshHistoryBtn").addEventListener("click", loadProjectHistory);
+
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => activateTab(btn.dataset.tab));
+});
+
+document.querySelectorAll("[data-jump-tab]").forEach((link) => {
+  link.addEventListener("click", (e) => {
+    showView("analyze");
+    activateTab(link.dataset.jumpTab);
+  });
+});
+
+$("saveTokenBtn").addEventListener("click", () => {
+  const val = $("apiTokenInput").value.trim();
+  sessionStorage.setItem("briefready_api_token", val);
+  $("authStatus").textContent = val ? "Token saved in session." : "Token cleared.";
+  initApp();
+});
+
+/* ---------- Startup: Health + Presets ---------- */
+
+async function initApp() {
+  try {
+    const h = await fetch("/api/health").then((r) => r.json());
+    if (h.auth_required) {
+      $("authBar").classList.remove("hidden");
+      if (getApiToken()) $("apiTokenInput").value = getApiToken();
+    }
+    const isLlm = Boolean(h.llm_configured);
+    await loadDemoAccountsIfEnabled(Boolean(h.demo_mode));
+    $("modeBanner").classList.toggle("llm", isLlm);
+    $("modeDot").classList.toggle("warn", !isLlm);
+    if (isLlm) {
+      const modelSuffix = h.llm_model ? ` · ${h.llm_model}` : "";
+      $("modeBannerTitle").textContent = `LLM-Assisted Mode (${h.llm_provider}${modelSuffix})`;
+      $("modeBannerText").textContent = " — Verbatim quote verification always runs before confirming any requirement.";
+      $("sidebarMode").textContent = `LLM: ${h.llm_provider}`;
+    } else {
+      $("modeBannerTitle").textContent = "Heuristic Fallback Mode";
+      $("modeBannerText").textContent = " — Rule-based deterministic analysis (no LLM API key configured). Never presented as AI.";
+      $("sidebarMode").textContent = "Fallback Mode";
+    }
+  } catch (e) {
+    console.warn("Health check failed:", e);
+  }
+
+  try {
+    presets = await fetch("/api/presets").then((r) => r.json());
+    renderPresets();
+  } catch (e) {
+    console.warn("Preset load failed:", e);
+  }
+}
+
+async function loadDemoAccountsIfEnabled(isDemo) {
+  const box = $("demoCredsBox");
+  const grid = $("demoCredGrid");
+  if (!box || !grid) return;
+  if (!isDemo) {
+    grid.innerHTML = "";
+    box.classList.add("hidden");
+    return;
+  }
+  try {
+    const res = await fetch("/api/auth/demo-accounts");
+    if (!res.ok) {
+      box.classList.add("hidden");
+      return;
+    }
+    const demos = await res.json();
+    if (!Array.isArray(demos) || !demos.length) {
+      box.classList.add("hidden");
+      return;
+    }
+    grid.innerHTML = demos.map((d, idx) => `
+      <button class="demo-cred-btn" type="button" data-demo-idx="${idx}">
+        <strong>${esc(d.label)}</strong>
+        <span>${esc(d.email)}</span>
+        <code>${esc(d.password)}</code>
+      </button>
+    `).join("");
+    grid.querySelectorAll(".demo-cred-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = demos[Number(btn.dataset.demoIdx)];
+        if (!d) return;
+        selectedAuthRole = d.role === "user" ? "freelancer" : d.role;
+        selectedAuthMode = "login";
+        syncLoginModalText();
+        $("authEmail").value = d.email;
+        $("authPassword").value = d.password;
+        $("authError").textContent = "";
+      });
+    });
+    box.classList.remove("hidden");
+  } catch (_) {
+    box.classList.add("hidden");
+  }
+}
+
+function renderPresets() {
+  $("presetGrid").innerHTML = presets.map((p) => `
+    <button type="button" class="preset-card" data-preset="${esc(p.id)}">
+      <span class="p-title">${esc(p.title)}</span>
+      <span class="p-meta">${esc(p.language)} · ${esc(p.category)}</span>
+    </button>
+  `).join("");
+  document.querySelectorAll(".preset-card").forEach((el) => {
+    el.addEventListener("click", () => {
+      const found = presets.find((p) => p.id === el.dataset.preset);
+      if (!found) return;
+      $("projectName").value = found.project_name;
+      $("requestText").value = found.text;
+      $("error").textContent = "";
+      $("fileName").textContent = `Preset: ${found.title}`;
+    });
+  });
+}
+
+/* ---------- Upload & Analyze ---------- */
+
+$("clearBtn").addEventListener("click", () => {
+  $("requestText").value = "";
+  $("fileName").textContent = "";
+  $("error").textContent = "";
+  $("fileInput").value = "";
+});
+
+$("fileInput").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  $("fileName").textContent = `Reading ${file.name}…`;
+  $("error").textContent = "";
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const result = await apiFetch("/api/extract", { method: "POST", body: fd });
+    $("requestText").value = result.text;
+    $("fileName").textContent = `Loaded ${result.filename} (${result.file_type.toUpperCase()}, ${result.char_count} chars)`;
+  } catch (err) {
+    $("fileName").textContent = "";
+    $("error").textContent = err.message;
+  }
+});
+
+async function runAnalysis() {
+  const text = $("requestText").value.trim();
+  $("error").textContent = "";
+  $("llmWarningBanner").classList.add("hidden");
+  if (text.length < 20) {
+    const msg = "Please enter a client request with at least 20 characters.";
+    $("error").textContent = msg;
+    return { ok: false, error: msg };
+  }
+  const btn = $("analyseBtn");
+  btn.disabled = true;
+  btn.textContent = "Analysing…";
+  try {
+    const data = await apiFetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text,
+        project_name: $("projectName").value.trim() || "Untitled project",
+        save_project: $("saveToHistory").checked,
+      }),
+    });
+    currentAnalysis = data;
+    renderAnalysis(data, []);
+    if (data.project_id) {
+      loadBriefVersions(data.project_id);
+      updateShareClientBar(data.project_id, "");
+    } else {
+      updateShareClientBar(null, "");
+    }
+    window.BriefReadyAI?.refreshContext();
+    $("results").classList.remove("hidden");
+    $("results").scrollIntoView({ behavior: "smooth", block: "start" });
+    return { ok: true, data };
+  } catch (err) {
+    $("error").textContent = err.message;
+    return { ok: false, error: err.message };
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = 'Analyse request <span>→</span>';
+  }
+}
+
+$("analyseBtn").addEventListener("click", () => { runAnalysis(); });
+
+/* ---------- Render All 17 Features ---------- */
+
+function renderSourceHighlights(sourceText, highlights) {
+  if (!highlights || !highlights.length) {
+    return esc(sourceText);
+  }
+  const sorted = [...highlights].sort((a, b) => a.start - b.start);
+  let cursor = 0;
+  let html = "";
+  for (const h of sorted) {
+    if (h.start < cursor || h.end > sourceText.length || h.end <= h.start) continue;
+    html += esc(sourceText.slice(cursor, h.start));
+    const tip = `${h.requirement_item} [${h.label.toUpperCase()}] — ${h.note || ""}`;
+    html += `<mark class="hl hl-${esc(h.label)}" title="${esc(tip)}">${esc(sourceText.slice(h.start, h.end))}</mark>`;
+    cursor = h.end;
+  }
+  html += esc(sourceText.slice(cursor));
+  return html;
+}
+
+function updateReadinessUI(r) {
+  $("score").textContent = `${r.score}%`;
+  $("progress").style.width = `${r.score}%`;
+  $("scoreBreakdownText").textContent =
+    `Answered: ${r.answered_questions} · Open Qs: ${r.open_questions} · Conflict penalty: -${r.conflict_penalty} · Open-Q penalty: -${r.open_question_penalty}`;
+  $("formulaNote").textContent = r.formula_note;
+  $("confirmedCount").textContent = r.confirmed_count;
+  $("unclearCount").textContent = r.unclear_count;
+  $("conflictCount").textContent = r.conflict_count;
+  $("missingCount").textContent = r.missing_count;
+}
+
+function renderAnalysis(d, briefVersions = []) {
+  $("resultTitle").textContent = `${d.project_name} — analysis`;
+  $("langBadge").textContent = `${d.language.name.toUpperCase()} (${d.language.code})`;
+  $("resultSubtitle").textContent = d.analysis_mode_label;
+  $("contraCount").textContent = d.contradictions.length;
+
+  if (d.llm_warning) {
+    $("llmWarningBanner").textContent = `⚠ ${d.llm_warning}`;
+    $("llmWarningBanner").classList.remove("hidden");
+  } else {
+    $("llmWarningBanner").classList.add("hidden");
+  }
+
+  updateReadinessUI(d.readiness);
+
+  // Feature 5: Source Highlights
+  $("sourceHighlights").innerHTML = renderSourceHighlights(d.source_text, d.highlights);
+
+  // Feature 4: Evidence-based Requirements
+  const groups = [
+    ["Confirmed", d.confirmed, "confirmed"],
+    ["Conflict", d.conflict, "conflict"],
+    ["Unclear", d.unclear, "unclear"],
+    ["Missing", d.missing, "missing"],
+  ];
+  $("requirementLists").innerHTML = groups.map(([title, items, cls]) => {
+    if (!items.length) return "";
+    return `<div class="eyebrow" style="margin:12px 0 6px">${title.toUpperCase()} (${items.length})</div>` +
+      items.map((x) => `
+        <div class="panel-item">
+          <div class="item-top">
+            <span class="item-name">${esc(x.item)}</span>
+            <span class="status ${cls}">${title.toUpperCase()}</span>
+          </div>
+          ${x.evidence_quote ? `<div class="item-evidence">“${esc(x.evidence_quote)}” <span class="muted">(${x.verified_quote ? `verified · chars ${x.start_offset}–${x.end_offset}` : "unverified"})</span></div>` : ""}
+          <div class="item-reason">${esc(x.reason)}</div>
+          <div class="item-clarify">→ ${esc(x.clarification_needed)}</div>
+        </div>
+      `).join("");
+  }).join("") || '<p class="muted small">No requirements found.</p>';
+
+  // Feature 3: Client Intent Decoder
+  $("intentDecoder").innerHTML = `
+    <div class="notice">${esc(d.intent.interpretation_warning)}</div>
+    <div class="panel-item">
+      <div class="eyebrow">LIKELY GOAL</div>
+      <p style="margin:5px 0 0;font-size:13px">${esc(d.intent.likely_goal)}</p>
+    </div>
+    ${d.intent.client_references.length ? `
+      <div class="panel-item">
+        <div class="eyebrow">REFERENCE PRODUCTS MENTIONED</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+          ${d.intent.client_references.map((r) => `<span class="tag warn">${esc(r)}</span>`).join("")}
+        </div>
+      </div>` : ""}
+    <div class="panel-item">
+      <div class="eyebrow">NOT ACTUALLY SPECIFIED</div>
+      <ul style="margin:6px 0 0;padding-left:18px;font-size:12px;color:#c8c0d3">
+        ${d.intent.unspecified_details.map((u) => `<li style="margin-bottom:4px">${esc(u)}</li>`).join("")}
+      </ul>
+    </div>
+  `;
+
+  // Feature 6: Contradictions & Dependencies
+  $("contradictionList").innerHTML = d.contradictions.length
+    ? d.contradictions.map((c) => `
+      <div class="panel-item">
+        <div class="item-top"><span class="item-name">${esc(c.title)}</span><span class="status ${esc(c.severity)}">${esc(String(c.severity || "").toUpperCase())}</span></div>
+        <div class="item-reason">${esc(c.detail)}</div>
+        <div class="item-clarify">Resolution: ${esc(c.resolution_needed)}</div>
+      </div>`).join("")
+    : '<p class="muted small">No major contradictions detected.</p>';
+
+  $("dependencyList").innerHTML = d.dependencies.length
+    ? d.dependencies.map((dep) => `
+      <div class="panel-item">
+        <div class="item-top"><span class="item-name">${esc(dep.requirement)} → ${esc(dep.suggested_dependency)}</span><span class="status ai_suggested">SUGGESTION</span></div>
+        <div class="item-reason">${esc(dep.reason)}</div>
+        <div class="small muted">${esc(dep.status_label)}</div>
+      </div>`).join("")
+    : '<p class="muted small">No extra dependency suggestions.</p>';
+
+  // Feature 7: Tone Meter
+  $("toneBadge").textContent = `${d.tone_meter.overall_risk_level.toUpperCase()} (${d.tone_meter.risk_score}/100)`;
+  $("toneMeterBar").style.width = `${Math.max(8, d.tone_meter.risk_score)}%`;
+  $("toneSignals").innerHTML = d.tone_meter.signals.length
+    ? d.tone_meter.signals.map((s) => `
+      <div class="panel-item">
+        <div class="item-top"><span class="item-name">${esc(s.category)} — ${esc(s.signal)}</span><span class="status ${esc(s.level)}">${esc(String(s.level || "").toUpperCase())}</span></div>
+        <div class="item-reason">${esc(s.collaboration_note)}</div>
+        <div class="item-clarify">Suggested approach: ${esc(s.suggested_approach)}</div>
+      </div>`).join("")
+    : '<p class="muted small">No high-pressure or open-ended collaboration risk signals detected.</p>';
+
+  // Feature 8: Scope Creep
+  $("scopeCreepList").innerHTML = d.scope_creep_risks.length
+    ? d.scope_creep_risks.map((sc) => `
+      <div class="panel-item">
+        <div class="item-top"><span class="item-name">${esc(sc.title)}</span><span class="status ${esc(sc.level)}">${esc(String(sc.level || "").toUpperCase())}</span></div>
+        <div class="small muted">Trigger: ${esc(sc.trigger_gap)}</div>
+        <div class="item-reason">${esc(sc.impact)}</div>
+        <div class="item-clarify">Mitigation: ${esc(sc.mitigation)}</div>
+      </div>`).join("")
+    : '<p class="muted small">No major scope-creep gaps flagged.</p>';
+
+  // Feature 16: What Could Go Wrong?
+  $("failureScenariosList").innerHTML = d.failure_scenarios.map((fs) => `
+    <div class="panel-item">
+      <div class="item-top"><span class="item-name">${esc(fs.title)}</span><span class="status ${esc(fs.likelihood)}">${esc(String(fs.likelihood || "").toUpperCase())}</span></div>
+      <div class="item-reason"><strong>Possible cause:</strong> ${esc(fs.cause)}</div>
+      <div class="item-reason"><strong>Potential impact:</strong> ${esc(fs.impact)}</div>
+      <div class="item-clarify"><strong>Preventive action:</strong> ${esc(fs.preventive_action)}</div>
+    </div>`).join("");
+
+  // Feature 9: Guardrail Clauses
+  $("guardrailList").innerHTML = d.guardrail_clauses.map((gc) => `
+    <div class="panel-item">
+      <div class="item-top">
+        <span class="item-name">${esc(gc.title)} <span class="muted small">(${esc(gc.linked_gap)})</span></span>
+        <button class="btn-sm copy-clause-btn" type="button" data-clause="${esc(gc.clause_text)}">Copy clause</button>
+      </div>
+      <div class="item-reason" style="color:#e7e0f5">${esc(gc.clause_text)}</div>
+    </div>`).join("");
+  document.querySelectorAll(".copy-clause-btn").forEach((b) => {
+    b.addEventListener("click", () => copyText(b.dataset.clause, b, "Copy clause"));
+  });
+
+  // Feature 10: Budget & Hidden Effort
+  const b = d.budget_effort;
+  $("budgetSummary").innerHTML = `
+    <div class="kv-tile"><small>BUDGET AMOUNT</small><strong>${esc(b.amount)}</strong></div>
+    <div class="kv-tile"><small>CURRENCY</small><strong>${esc(b.currency)}</strong></div>
+    <div class="kv-tile"><small>ADVANCE</small><strong>${esc(b.advance)}</strong></div>
+    <div class="kv-tile"><small>DEADLINE</small><strong>${esc(b.deadline)}</strong></div>
+  `;
+  $("budgetMilestones").innerHTML = b.milestones.map((m) =>
+    `<div class="small muted"><strong>${esc(m.label)}:</strong> ${esc(m.detail)}</div>`
+  ).join("");
+  $("effortDrivers").innerHTML = b.effort_drivers.map((e) => `<li style="margin-bottom:5px">${esc(e)}</li>`).join("");
+  $("budgetNote").textContent = b.budget_note;
+
+  // Feature 11: Integrations
+  $("integrationList").innerHTML = d.integrations.length
+    ? d.integrations.map((i) => `
+      <div class="panel-item">
+        <div class="item-top">
+          <span class="item-name">${esc(i.name)} <span class="muted small">· ${esc(i.category)}</span></span>
+          <span class="status ${esc(i.source)}">${i.source === "client_stated" ? "CLIENT STATED" : "AI SUGGESTED"}</span>
+        </div>
+        <div class="item-reason">${esc(i.reason)}</div>
+        <div class="item-clarify">${esc(i.details_to_confirm)}</div>
+      </div>`).join("")
+    : '<p class="muted small">No third-party integrations detected.</p>';
+
+  // Feature 2: Multilingual details
+  $("languageDetectedTag").textContent = `${d.language.name} · ${Math.round(d.language.confidence * 100)}%`;
+  $("languageDetails").innerHTML = `Script: <strong>${esc(d.language.script_detected)}</strong> · Reply language: <strong>${esc(d.language.reply_language)}</strong> — ${esc(d.language.note)}`;
+
+  // Features 14 & 15: Prioritised Questions + Decision Tracker
+  renderQuestionTracker(d);
+
+  // Feature 14: Reply Pack
+  $("waLang").textContent = d.reply_pack.language;
+  $("emLang").textContent = d.reply_pack.language;
+  $("emSubject").textContent = d.reply_pack.email_subject;
+  $("waDraft").value = d.reply_pack.whatsapp_draft;
+  $("emDraft").value = d.reply_pack.email_draft;
+
+  // Feature 12: Optional Recommendations
+  renderRecommendations(d);
+
+  // Feature 13: Expectation Simulator
+  $("expectationList").innerHTML = d.expectations.map((ex) => `
+    <div class="panel-item">
+      <div class="item-top">
+        <span class="item-name">${esc(ex.title)}</span>
+        <span class="tag">${esc(ex.dimension.toUpperCase())}</span>
+      </div>
+      <div class="item-reason"><strong>Current state:</strong> ${esc(ex.current_state)}</div>
+      <div class="item-reason"><strong>Misalignment risk:</strong> ${esc(ex.gap_risk)}</div>
+      <div class="item-clarify"><strong>Confirm assumption:</strong> ${esc(ex.aligned_assumption_to_confirm)}</div>
+    </div>`).join("");
+
+  // Feature 17: Brief Output
+  $("briefOutput").value = d.brief;
+  $("briefMsg").textContent = "";
+  renderBriefVersions(briefVersions);
+  $("compareResults").classList.add("hidden");
+  $("compareSummary").textContent = "";
+}
+
+function renderQuestionTracker(d) {
+  $("questionTracker").innerHTML = d.questions.map((q) => `
+    <div class="q-card" data-qid="${esc(q.id)}">
+      <div class="item-top">
+        <span class="item-name">${esc(q.topic)}</span>
+        <div style="display:flex;gap:6px">
+          <span class="status ${esc(q.priority)}">${esc(String(q.priority || "").toUpperCase())}</span>
+          <span class="status ${esc(q.status)}" id="qstat-${esc(q.id)}">${esc(String(q.status || "").replace("_", " ").toUpperCase())}</span>
+        </div>
+      </div>
+      <div style="font-size:13px;margin-top:6px;color:#f5f1ff">${esc(q.question)}</div>
+      ${q.question_english && q.question_english !== q.question ? `<div class="small muted" style="margin-top:3px">EN: ${esc(q.question_english)}</div>` : ""}
+      <div class="q-controls">
+        <select class="q-status-sel" data-qid="${esc(q.id)}">
+          <option value="pending" ${q.status === "pending" ? "selected" : ""}>pending</option>
+          <option value="answered" ${q.status === "answered" ? "selected" : ""}>answered</option>
+          <option value="needs_clarification" ${q.status === "needs_clarification" ? "selected" : ""}>needs_clarification</option>
+        </select>
+        <input class="q-reply-input" data-qid="${esc(q.id)}" value="${esc(q.client_reply || "")}" placeholder="Save client's reply here...">
+        <button class="btn-sm q-save-btn" type="button" data-qid="${esc(q.id)}">Save &amp; Update</button>
+      </div>
+    </div>
+  `).join("");
+
+  document.querySelectorAll(".q-save-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const qid = btn.dataset.qid;
+      const card = btn.closest(".q-card");
+      const status = card.querySelector(".q-status-sel").value;
+      const reply = card.querySelector(".q-reply-input").value.trim();
+
+      const target = currentAnalysis.questions.find((x) => x.id === qid);
+      if (target) {
+        target.status = status;
+        target.client_reply = reply;
+      }
+
+      const badge = $(`qstat-${qid}`);
+      badge.className = `status ${status}`;
+      badge.textContent = status.replace("_", " ").toUpperCase();
+
+      btn.textContent = "Saving…";
+      try {
+        if (currentAnalysis.project_id) {
+          const detail = await apiFetch(`/api/projects/${currentAnalysis.project_id}/decisions`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question_id: qid, status, client_reply: reply }),
+          });
+          currentAnalysis = detail.analysis;
+          updateReadinessUI(detail.analysis.readiness);
+        } else {
+          const r = await apiFetch("/api/readiness", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              requirements: currentAnalysis.requirements,
+              contradictions_count: currentAnalysis.contradictions.length,
+              questions: currentAnalysis.questions,
+            }),
+          });
+          currentAnalysis.readiness = r;
+          currentAnalysis.score = r.score;
+          updateReadinessUI(r);
+        }
+        btn.textContent = "✓ Updated";
+      } catch (err) {
+        btn.textContent = "Error";
+        $("error").textContent = err.message;
+      }
+      setTimeout(() => (btn.textContent = "Save & Update"), 1200);
+    });
+  });
+}
+
+function renderRecommendations(d) {
+  $("recommendationList").innerHTML = d.recommendations.map((rec) => `
+    <div class="panel-item" data-rec="${esc(rec.id)}">
+      <div class="item-top">
+        <span class="item-name">${esc(rec.title)} <span class="muted small">(${esc(rec.effort_hint)})</span></span>
+        <span class="status ${esc(rec.decision)}">${esc(String(rec.decision || "").toUpperCase())}</span>
+      </div>
+      <div class="item-reason">${esc(rec.reason)}</div>
+      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn-sm rec-btn ${rec.decision === "accept" ? "active-accept" : ""}" data-rec="${esc(rec.id)}" data-dec="accept" type="button">Accept</button>
+        <button class="btn-sm rec-btn ${rec.decision === "discuss" ? "active-discuss" : ""}" data-rec="${esc(rec.id)}" data-dec="discuss" type="button">Discuss</button>
+        <button class="btn-sm rec-btn ${rec.decision === "reject" ? "active-reject" : ""}" data-rec="${esc(rec.id)}" data-dec="reject" type="button">Reject</button>
+        <span class="small muted">${esc(rec.separation_note)}</span>
+      </div>
+    </div>
+  `).join("");
+
+  document.querySelectorAll(".rec-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const recId = btn.dataset.rec;
+      const decision = btn.dataset.dec;
+      const target = currentAnalysis.recommendations.find((r) => r.id === recId);
+      if (target) target.decision = decision;
+      renderRecommendations(currentAnalysis);
+
+      if (currentAnalysis.project_id) {
+        try {
+          await apiFetch(`/api/projects/${currentAnalysis.project_id}/recommendations`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rec_id: recId, decision }),
+          });
+        } catch (err) {
+          console.warn("Could not persist recommendation decision:", err);
+        }
+      }
+    });
+  });
+}
+
+/* ---------- Brief Actions, Versions & Scope Diff ---------- */
+
+$("copyWaBtn").addEventListener("click", () => copyText($("waDraft").value, $("copyWaBtn"), "Copy WhatsApp"));
+$("copyEmailBtn").addEventListener("click", () => copyText(`Subject: ${$("emSubject").textContent}\n\n${$("emDraft").value}`, $("copyEmailBtn"), "Copy Email"));
+$("copyBriefBtn").addEventListener("click", () => copyText($("briefOutput").value, $("copyBriefBtn"), "Copy Brief"));
+
+$("downloadTxtBtn").addEventListener("click", () => {
+  const name = ($("projectName").value.trim() || "brief").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const blob = new Blob([$("briefOutput").value], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${name}-brief.txt`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+$("saveVersionBtn").addEventListener("click", async () => {
+  if (!currentAnalysis || !currentAnalysis.project_id) {
+    $("briefMsg").textContent = "Run with 'Save to Project History' checked to store version history.";
+    return;
+  }
+  const content = $("briefOutput").value.trim();
+  if (!content) return;
+  try {
+    await apiFetch(`/api/projects/${currentAnalysis.project_id}/brief-versions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content, note: "Edited in BriefReady UI" }),
+    });
+    $("briefMsg").textContent = "✓ Saved new brief version to SQLite.";
+    loadBriefVersions(currentAnalysis.project_id);
+  } catch (err) {
+    $("briefMsg").textContent = err.message;
+  }
+});
+
+async function loadBriefVersions(projectId) {
+  try {
+    const detail = await apiFetch(`/api/projects/${projectId}`);
+    renderBriefVersions(detail.brief_versions);
+  } catch (e) {
+    console.warn("Could not load versions:", e);
+  }
+}
+
+function renderBriefVersions(versions) {
+  if (!versions || !versions.length) {
+    $("versionHistory").innerHTML = '<p class="muted small">No saved versions yet.</p>';
+    return;
+  }
+  $("versionHistory").innerHTML = versions.map((v) => `
+    <div class="version-item">
+      <div><strong>v${v.version_number}</strong> — ${esc(v.note)} <span class="muted small">(${esc(v.created_at)})</span></div>
+      <button class="btn-sm load-ver-btn" type="button" data-content="${esc(v.content)}">Load</button>
+    </div>
+  `).join("");
+  document.querySelectorAll(".load-ver-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      $("briefOutput").value = b.dataset.content;
+    });
+  });
+}
+
+$("compareBtn").addEventListener("click", async () => {
+  $("compareError").textContent = "";
+  const newMsg = $("newMessageText").value.trim();
+  if (!currentAnalysis) {
+    $("compareError").textContent = "Run an initial analysis first.";
+    return;
+  }
+  if (newMsg.length < 20) {
+    $("compareError").textContent = "Enter at least 20 characters for the new client message.";
+    return;
+  }
+  try {
+    const res = await apiFetch("/api/compare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        previous_text: currentAnalysis.source_text,
+        new_text: newMsg,
+        project_name: currentAnalysis.project_name,
+      }),
+    });
+    $("compareSummary").textContent = `${res.summary} (Score: ${res.previous_score}% → ${res.new_score}%)`;
+    const cols = [
+      ["ADDED", res.added, "added"],
+      ["CHANGED", res.changed, "changed"],
+      ["REMOVED", res.removed, "removed"],
+      ["UNCHANGED", res.unchanged, "unchanged"],
+    ];
+    $("compareResults").innerHTML = cols.map(([label, list, cls]) => `
+      <div class="diff-col">
+        <h4><span class="status ${cls}">${label} (${list.length})</span></h4>
+        ${list.length ? list.map((x) => `
+          <div class="panel-item">
+            <strong style="font-size:12px">${esc(x.item)}</strong>
+            <div class="small muted">${esc(x.note)}</div>
+          </div>`).join("") : '<p class="small muted">None</p>'}
+      </div>
+    `).join("");
+    $("compareResults").classList.remove("hidden");
+  } catch (err) {
+    $("compareError").textContent = err.message;
+  }
+});
+
+/* ---------- SQLite Project History ---------- */
+
+async function loadProjectHistory() {
+  try {
+    const list = await apiFetch("/api/projects");
+    if (!list.length) {
+      $("historyList").innerHTML = '<div class="panel"><p class="muted">No saved projects yet. Analyse a brief with "Save to Project History" checked.</p></div>';
+      return;
+    }
+    $("historyList").innerHTML = list.map((p) => {
+      const canDelete = !currentUser || currentUser.role !== "client" || p.owner_id === currentUser.id;
+      const sharedBadge = currentUser && currentUser.role === "client" && p.owner_id !== currentUser.id
+        ? ' · <span class="role-pill role-client">SHARED</span>'
+        : (p.client_email ? ` · Shared w/ ${esc(p.client_email)}` : "");
+      return `
+      <div class="history-row">
+        <div>
+          <strong style="font-size:14px">${esc(p.project_name)}</strong>
+          <div class="history-meta">
+            ${esc(p.language_name)} · Score: <strong>${p.readiness_score}%</strong> · Mode: ${esc(p.analysis_mode)} ·
+            ✓ ${p.confirmed_count} | ? ${p.unclear_count} | ! ${p.conflict_count} | ⊘ ${p.missing_count} ·
+            Updated ${esc(p.updated_at)}${sharedBadge}
+          </div>
+        </div>
+        <div class="history-actions">
+          <button class="btn-sm open-proj-btn" data-id="${esc(p.id)}" type="button">Open</button>
+          ${canDelete ? `<button class="btn-sm btn-danger del-proj-btn" data-id="${esc(p.id)}" type="button">Delete</button>` : ""}
+        </div>
+      </div>
+    `;
+    }).join("");
+
+    document.querySelectorAll(".open-proj-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          const detail = await apiFetch(`/api/projects/${b.dataset.id}`);
+          currentAnalysis = detail.analysis;
+          $("projectName").value = detail.project_name;
+          $("requestText").value = detail.source_text;
+          showView("analyze");
+          renderAnalysis(detail.analysis, detail.brief_versions);
+          updateShareClientBar(detail.id, detail.client_email || "");
+          window.BriefReadyAI?.refreshContext();
+          $("results").classList.remove("hidden");
+          $("results").scrollIntoView({ behavior: "smooth" });
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+    });
+
+    document.querySelectorAll(".del-proj-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        if (!confirm("Delete this project and all related requirements, decisions, and brief versions?")) return;
+        try {
+          await apiFetch(`/api/projects/${b.dataset.id}`, { method: "DELETE" });
+          loadProjectHistory();
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+    });
+  } catch (err) {
+    $("historyList").innerHTML = `<div class="panel"><p class="error">${esc(err.message)}</p></div>`;
+  }
+}
+
+/* ---------- Individual User & Client Auth + Role Portal UI ---------- */
+
+let selectedAuthRole = "user"; // "user" | "client"
+let selectedAuthMode = "login"; // "login" | "register"
+
+function updateShareClientBar(projectId, clientEmail) {
+  const bar = $("shareClientBar");
+  if (!bar) return;
+  const isTeamOrGuest = !currentUser || currentUser.role === "user";
+  if (projectId && isTeamOrGuest) {
+    bar.classList.remove("hidden");
+    $("assignClientEmail").value = clientEmail || "";
+    $("assignClientStatus").textContent = clientEmail
+      ? `Shared with ${clientEmail}`
+      : "Not shared with a client yet.";
+  } else {
+    bar.classList.add("hidden");
+  }
+}
+
+function getInitials(name) {
+  const parts = String(name || "BR").trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return (parts[0] || "BR").slice(0, 2).toUpperCase();
+}
+
+function applyUserRoleUI(user) {
+  currentUser = user || null;
+  const role = user ? user.role : null;
+  const isClient = role === "client";
+  const isAdmin = role === "admin";
+  const isFree = role === "freelancer" || role === "user";
+
+  document.body.classList.toggle("role-is-client", isClient);
+  $("clientPortalBanner")?.classList.toggle("hidden", !isClient);
+  $("navClientDash")?.classList.toggle("hidden", !isClient);
+  $("navFreelancerDash")?.classList.toggle("hidden", !isFree);
+  $("navAdminDash")?.classList.toggle("hidden", !isAdmin);
+
+  if ($("accAvatar")) $("accAvatar").textContent = user ? getInitials(user.full_name) : "GU";
+  if ($("topbarAccountBtn")) $("topbarAccountBtn").textContent = user ? getInitials(user.full_name) : "BR";
+  if ($("accName")) $("accName").textContent = user ? user.full_name : "Guest Preview";
+
+  const roleBadge = $("accRoleBadge");
+  if (roleBadge) {
+    if (!user) {
+      roleBadge.textContent = "GUEST";
+      roleBadge.className = "role-pill role-guest";
+    } else if (isClient) {
+      roleBadge.textContent = "CLIENT";
+      roleBadge.className = "role-pill role-client";
+    } else if (isAdmin) {
+      roleBadge.textContent = "ADMIN";
+      roleBadge.className = "role-pill role-user";
+    } else {
+      roleBadge.textContent = role === "freelancer" ? "FREELANCER" : "USER / TEAM";
+      roleBadge.className = "role-pill role-user";
+    }
+  }
+
+  $("openLoginBtn")?.classList.toggle("hidden", Boolean(user));
+  $("logoutBtn")?.classList.toggle("hidden", !user);
+
+  if ($("navAnalyzeLabel")) $("navAnalyzeLabel").textContent = isClient ? "Submit / Review Brief" : "New Analysis";
+  if ($("navHistoryLabel")) $("navHistoryLabel").textContent = isClient ? "Shared Projects" : "Project History";
+  if ($("historyTitle")) {
+    $("historyTitle").innerHTML = isClient
+      ? 'Shared <span class="gradient">Projects.</span>'
+      : 'Project <span class="gradient">History.</span>';
+  }
+  if ($("historySub")) {
+    $("historySub").textContent = isClient
+      ? "Projects shared with your client account (and briefs you created). Open any project to answer questions or review scope."
+      : "Stored with parameterised SQL and cascade deletes across requirements, decisions, and brief versions.";
+  }
+  if ($("workspaceEyebrow")) {
+    $("workspaceEyebrow").textContent = isClient
+      ? "CLIENT PORTAL / SHARED CLARITY"
+      : "WORKSPACE / 17-FEATURE INTELLIGENCE";
+  }
+  if ($("workspaceSub")) {
+    $("workspaceSub").textContent = isClient
+      ? "Review confirmed requirements, reply to open questions, and approve optional suggestions."
+      : "Separate verbatim client evidence, interpretation, and optional suggestions before writing code.";
+  }
+
+  if (isClient) {
+    const activeTab = document.querySelector(".tab-btn.active");
+    if (activeTab && activeTab.dataset.tab === "tab-risks") {
+      activateTab("tab-evidence");
+    }
+  }
+
+  updateShareClientBar(currentAnalysis?.project_id || null, "");
+  window.BriefReadyAI?.refreshContext();
+  window.BriefReadyWorkflow?.refreshBadge();
+  window.BriefReadyMarketplace?.loadConversations();
+}
+
+function syncLoginModalText() {
+  const isClient = selectedAuthRole === "client";
+  const isAdmin = selectedAuthRole === "admin";
+  const isReg = selectedAuthMode === "register";
+  $("roleTabUser")?.classList.toggle("active", !isClient && !isAdmin);
+  $("roleTabClient")?.classList.toggle("active", isClient);
+  $("roleTabAdmin")?.classList.toggle("active", isAdmin);
+  $("authModeLogin")?.classList.toggle("active", !isReg);
+  $("authModeRegister")?.classList.toggle("active", isReg);
+  $("authModeRegister")?.classList.toggle("hidden", isAdmin);
+  $("authNameField")?.classList.toggle("hidden", !isReg);
+  if ($("loginModalTitle")) {
+    $("loginModalTitle").textContent = isAdmin
+      ? "Sign in to Admin Moderation Panel"
+      : isReg
+        ? (isClient ? "Create a Client Account" : "Create a Freelancer Account")
+        : (isClient ? "Sign in to Client Portal" : "Sign in as Freelancer / Team User");
+  }
+  if ($("loginModalSub")) {
+    $("loginModalSub").textContent = isAdmin
+      ? "Manage users, project listings, disputes, and real-time platform analytics."
+      : isClient
+        ? "Publish projects, review AI analysis, hire freelancers, manage milestones & approve briefs."
+        : "Browse marketplace projects, submit proposals, manage portfolio, deliver milestones & use all 17 BriefReady tools.";
+  }
+  if ($("authSubmitBtn")) {
+    const who = isAdmin ? "Admin" : (isClient ? "Client" : "Freelancer");
+    $("authSubmitBtn").innerHTML = `${isReg ? "Create" : "Sign in as"} ${who} <span>→</span>`;
+  }
+}
+
+function openLoginModal(role = "freelancer") {
+  selectedAuthRole = role === "user" ? "freelancer" : role;
+  selectedAuthMode = "login";
+  $("authError").textContent = "";
+  syncLoginModalText();
+  $("loginModal")?.classList.remove("hidden");
+}
+window.openLoginModal = openLoginModal;
+
+$("roleTabUser")?.addEventListener("click", () => {
+  selectedAuthRole = "freelancer";
+  $("authError").textContent = "";
+  syncLoginModalText();
+});
+$("roleTabClient")?.addEventListener("click", () => {
+  selectedAuthRole = "client";
+  $("authError").textContent = "";
+  syncLoginModalText();
+});
+$("roleTabAdmin")?.addEventListener("click", () => {
+  selectedAuthRole = "admin";
+  selectedAuthMode = "login";
+  $("authError").textContent = "";
+  syncLoginModalText();
+});
+$("authModeLogin")?.addEventListener("click", () => {
+  selectedAuthMode = "login";
+  $("authError").textContent = "";
+  syncLoginModalText();
+});
+$("authModeRegister")?.addEventListener("click", () => {
+  if (selectedAuthRole === "admin") return;
+  selectedAuthMode = "register";
+  $("authError").textContent = "";
+  syncLoginModalText();
+});
+
+$("openLoginBtn")?.addEventListener("click", () => openLoginModal("freelancer"));
+$("topbarAccountBtn")?.addEventListener("click", () => openLoginModal(currentUser?.role || "freelancer"));
+$("closeLoginModalBtn")?.addEventListener("click", () => $("loginModal")?.classList.add("hidden"));
+$("continueGuestBtn")?.addEventListener("click", () => {
+  sessionStorage.setItem("briefready_guest_dismissed", "1");
+  $("loginModal")?.classList.add("hidden");
+});
+
+$("forgotPwdToggleBtn")?.addEventListener("click", () => {
+  $("forgotPwdBox")?.classList.toggle("hidden");
+  $("resetPwdBox")?.classList.add("hidden");
+});
+$("resetTokenToggleBtn")?.addEventListener("click", () => {
+  $("resetPwdBox")?.classList.toggle("hidden");
+  $("forgotPwdBox")?.classList.add("hidden");
+});
+$("forgotPwdSubmitBtn")?.addEventListener("click", async () => {
+  const email = ($("forgotEmailInput")?.value || "").trim();
+  const msgEl = $("forgotPwdMsg");
+  if (!email) {
+    if (msgEl) msgEl.textContent = "Enter your email address.";
+    return;
+  }
+  try {
+    const res = await fetch("/api/auth/forgot-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    }).then((r) => r.json());
+    if (msgEl) msgEl.textContent = res.message || "Reset instructions requested.";
+  } catch (err) {
+    if (msgEl) msgEl.textContent = err.message;
+  }
+});
+$("resetPwdSubmitBtn")?.addEventListener("click", async () => {
+  const token = ($("resetTokenInput")?.value || "").trim();
+  const newPassword = $("resetNewPwdInput")?.value || "";
+  const msgEl = $("resetPwdMsg");
+  try {
+    const resp = await fetch("/api/auth/reset-password", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, new_password: newPassword }),
+    });
+    const res = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(res.detail || "Password reset failed.");
+    if (msgEl) msgEl.textContent = res.message || "Password updated. You can sign in now.";
+    $("resetNewPwdInput").value = "";
+  } catch (err) {
+    if (msgEl) msgEl.textContent = err.message;
+  }
+});
+
+$("authForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("authError").textContent = "";
+  const email = ($("authEmail")?.value || "").trim();
+  const password = $("authPassword")?.value || "";
+  const fullName = ($("authFullName")?.value || "").trim();
+  const btn = $("authSubmitBtn");
+  if (btn) btn.disabled = true;
+
+  try {
+    const endpoint = selectedAuthMode === "register" ? "/api/auth/register" : "/api/auth/login";
+    const body = selectedAuthMode === "register"
+      ? { full_name: fullName, email, password, role: selectedAuthRole }
+      : { email, password, expected_role: selectedAuthRole };
+    const res = await fetch(endpoint, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || "Authentication failed.");
+    }
+    setSessionToken(data.token);
+    sessionStorage.removeItem("briefready_guest_dismissed");
+    applyUserRoleUI(data.user);
+    $("loginModal")?.classList.add("hidden");
+    $("authPassword").value = "";
+    if (data.user.role === "client") {
+      showView("client_dash");
+    } else if (data.user.role === "admin") {
+      showView("admin_dash");
+    } else {
+      showView("freelancer_dash");
+    }
+  } catch (err) {
+    $("authError").textContent = err.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$("logoutBtn")?.addEventListener("click", async () => {
+  try {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "include",
+      headers: authHeaders(),
+    });
+  } catch (_) {}
+  setSessionToken("");
+  applyUserRoleUI(null);
+  openLoginModal("freelancer");
+});
+
+$("assignClientBtn")?.addEventListener("click", async () => {
+  if (!currentAnalysis || !currentAnalysis.project_id) return;
+  const email = ($("assignClientEmail")?.value || "").trim();
+  $("assignClientStatus").textContent = "Sharing…";
+  try {
+    const detail = await apiFetch(`/api/projects/${currentAnalysis.project_id}/assign-client`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_email: email }),
+    });
+    $("assignClientStatus").textContent = detail.client_email
+      ? `✓ Shared with ${detail.client_email}`
+      : "Client access removed.";
+  } catch (err) {
+    $("assignClientStatus").textContent = err.message;
+  }
+});
+
+async function restoreSessionOnLoad() {
+  const hadStoredToken = Boolean(getSessionToken());
+  try {
+    const res = await fetch("/api/auth/me", {
+      credentials: "include",
+      headers: authHeaders(),
+    });
+    if (res.ok) {
+      const user = await res.json();
+      applyUserRoleUI(user);
+      if (user.role === "client") showView("client_dash");
+      else if (user.role === "admin") showView("admin_dash");
+      else showView("freelancer_dash");
+      return;
+    }
+    if (res.status === 401 && hadStoredToken) {
+      const errData = await res.json().catch(() => ({}));
+      setSessionToken("");
+      applyUserRoleUI(null);
+      openLoginModal("freelancer");
+      if ($("authError")) {
+        $("authError").textContent = errData.detail || "Your session has expired. Please sign in again.";
+      }
+      return;
+    }
+  } catch (_) {}
+  setSessionToken("");
+  applyUserRoleUI(null);
+  if (!sessionStorage.getItem("briefready_guest_dismissed")) {
+    openLoginModal("freelancer");
+  }
+}
+
+async function handleEmailActionTokensOnLoad() {
+  const params = new URLSearchParams(window.location.search);
+  const verifyTok = params.get("verify_token");
+  const resetTok = params.get("reset_token");
+  if (!verifyTok && !resetTok) return;
+  window.history.replaceState({}, document.title, window.location.pathname);
+
+  if (verifyTok) {
+    openLoginModal("freelancer");
+    try {
+      const resp = await fetch("/api/auth/verify-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: verifyTok }),
+      });
+      const res = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(res.detail || "Verification failed.");
+      const info = $("authInfo");
+      if (info) {
+        info.textContent = res.message || "Email verified!";
+        info.className = "notice";
+        info.classList.remove("hidden");
+      }
+    } catch (err) {
+      $("authError").textContent = err.message;
+    }
+  } else if (resetTok) {
+    openLoginModal("freelancer");
+    $("resetPwdBox")?.classList.remove("hidden");
+    if ($("resetTokenInput")) $("resetTokenInput").value = resetTok;
+  }
+}
+
+initApp().then(() => handleEmailActionTokensOnLoad()).then(() => restoreSessionOnLoad());
+
+
+
+
