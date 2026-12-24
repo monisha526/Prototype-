@@ -28,8 +28,7 @@ from schemas import (
     RecommendationDecision,
     UserProfile,
 )
-
-DEFAULT_DB_PATH = Path(__file__).parent.parent / "briefready.db"
+DEFAULT_DB_PATH = Path("/tmp/briefready.db")
 
 
 def _get_db_path() -> Path:
