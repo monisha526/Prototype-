@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 RequirementStatus = Literal["confirmed", "unclear", "conflict", "missing"]
 HighlightLabel = Literal["stated", "vague", "conflict"]
@@ -78,6 +78,24 @@ class RequirementItem(BaseModel):
     reason: str
     clarification_needed: str
     category: str = "functional"
+
+
+class ExcludedRequirementItem(BaseModel):
+    id: str
+    item: str
+    evidence_quote: str
+    verified_quote: bool = True
+    start_offset: Optional[int] = None
+    end_offset: Optional[int] = None
+    reason: str
+    category: str = "functional"
+
+
+class BriefPdfExportRequest(BaseModel):
+    project_name: str = Field(default="Untitled project", max_length=160)
+    markdown: str = Field(..., min_length=1, max_length=120000)
+    subtitle: Optional[str] = Field(default="Actionable & Traceable Project Brief", max_length=240)
+    approval_status: Optional[str] = Field(default="Draft — Human Review Required", max_length=160)
 
 
 class LanguageInfo(BaseModel):
@@ -270,6 +288,7 @@ class AnalysisResponse(BaseModel):
     unclear: List[RequirementItem] = Field(default_factory=list)
     conflict: List[RequirementItem] = Field(default_factory=list)
     missing: List[RequirementItem] = Field(default_factory=list)
+    excluded_requirements: List[ExcludedRequirementItem] = Field(default_factory=list)
     requirements: List[RequirementItem] = Field(default_factory=list)
     highlights: List[SourceHighlight] = Field(default_factory=list)
     contradictions: List[ContradictionItem] = Field(default_factory=list)
@@ -285,6 +304,8 @@ class AnalysisResponse(BaseModel):
     reply_pack: ReplyPack
     failure_scenarios: List[FailureScenario] = Field(default_factory=list)
     risks: List[RiskSummaryItem] = Field(default_factory=list)
+    clarification_history: List[Dict[str, str]] = Field(default_factory=list)
+    approval_status: str = "Draft — Human Review Required"
     brief: str
     brief_draft: BriefDraft
 
@@ -381,8 +402,20 @@ class LLMRequirementDraft(BaseModel):
     status: RequirementStatus
     evidence_quote: Optional[str] = None
     reason: str = Field(..., min_length=3)
-    clarification_needed: str = Field(..., min_length=3)
+    clarification_needed: str = ""
     category: str = "functional"
+
+    @field_validator("clarification_needed", mode="before")
+    @classmethod
+    def _none_to_empty(cls, v):
+        return "" if v is None else v
+
+    @model_validator(mode="after")
+    def _default_question(self):
+        # Only confirmed items may go without a follow-up question.
+        if self.status != "confirmed" and not self.clarification_needed.strip():
+            self.clarification_needed = f"Please clarify the details of: {self.item}."
+        return self
 
 
 class LLMIntentDraft(BaseModel):
@@ -393,6 +426,7 @@ class LLMIntentDraft(BaseModel):
 
 class LLMStructuredOutput(BaseModel):
     requirements: List[LLMRequirementDraft] = Field(..., min_length=1)
+    excluded_items: List[Dict[str, str]] = Field(default_factory=list)
     intent: Optional[LLMIntentDraft] = None
     extra_questions: List[str] = Field(default_factory=list)
 
@@ -469,6 +503,13 @@ class RazorpayVerifyRequest(BaseModel):
     razorpay_signature: str = Field(..., min_length=16, max_length=256)
 
 
+class RazorpayAttemptStatusRequest(BaseModel):
+    tx_id: str = Field(..., min_length=4, max_length=80)
+    razorpay_order_id: str = Field(default="", max_length=120)
+    outcome: Literal["failed", "cancelled"]
+    reason: str = Field(default="", max_length=240)
+
+
 class AssignClientRequest(BaseModel):
     client_email: str = Field(..., max_length=160)
 
@@ -530,6 +571,9 @@ WorkflowStatus = Literal[
 ]
 
 
+AnswerStatus = Literal["pending", "answered", "needs_clarification", "verified"]
+
+
 class WorkflowSplitItem(BaseModel):
     id: str
     item: str
@@ -540,7 +584,31 @@ class WorkflowSplitItem(BaseModel):
     question: str = ""
     freelancer_suggestion: str = ""
     client_answer: str = ""
+    answer_status: AnswerStatus = "pending"
+    freelancer_verified: bool = False
+    verification_note: str = ""
+    is_excluded: bool = False
     round_updated: int = 1
+
+
+class ClarificationHistoryEntry(BaseModel):
+    round_number: int = 1
+    item_id: str = ""
+    item: str
+    question: str = ""
+    client_answer: str = ""
+    answer_status: str = "pending"
+    freelancer_verified: bool = False
+    verification_note: str = ""
+    actor: str = ""
+    at: str = ""
+
+
+class WorkflowVerifyItemRequest(BaseModel):
+    item_id: str
+    action: Literal["verify", "reject", "exclude", "restore"]
+    note: Optional[str] = Field(default="", max_length=1000)
+    question: Optional[str] = Field(default="", max_length=1000)
 
 
 class WorkflowDraftSaveRequest(BaseModel):
@@ -610,6 +678,9 @@ class WorkflowRecord(BaseModel):
     readiness_score: int = 0
     confirmed_items: List[WorkflowSplitItem] = Field(default_factory=list)
     unconfirmed_items: List[WorkflowSplitItem] = Field(default_factory=list)
+    excluded_items: List[WorkflowSplitItem] = Field(default_factory=list)
+    question_summary: Dict[str, int] = Field(default_factory=dict)
+    clarification_history: List[ClarificationHistoryEntry] = Field(default_factory=list)
     freelancer_opinion: str = ""
     client_extra_notes: str = ""
     final_response_text: str = ""

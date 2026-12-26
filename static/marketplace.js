@@ -178,7 +178,42 @@
 
   /* ---------- Project Detail Modal (AI Clarity, Proposals, Matching, Milestones, Reviews, Report) ---------- */
 
-  async function openProjectModal(projectId) {
+  function txStatusBadgeClass(status) {
+    if (status === "sandbox_verified") return "confirmed";
+    if (status === "sandbox_order_created") return "accept";
+    if (status === "failed" || status === "cancelled") return "high";
+    return "unclear";
+  }
+
+  function renderTxRow(t, includeProject = true) {
+    const ids = [
+      t.gateway_order_id ? `Order: ${esc(t.gateway_order_id)}` : "",
+      t.gateway_payment_id ? `Payment: ${esc(t.gateway_payment_id)}` : "",
+    ].filter(Boolean).join(" · ");
+    const when = esc((t.verified_at || t.created_at || "").replace("T", " ").slice(0, 16));
+    const projPart = includeProject && t.project_title ? ` <span class="muted small">(${esc(t.project_title)})</span>` : "";
+    return `
+      <div class="history-row">
+        <div>
+          <strong>${esc(t.milestone_title || t.milestone_id)}</strong>${projPart}
+          <div class="history-meta">${fmtMoney(t.amount, t.currency)} · ${esc(t.gateway)} · <span class="status ${txStatusBadgeClass(t.status)}">${esc(String(t.status || "").replace(/_/g, " ").toUpperCase())}</span>${when ? ` · ${when}` : ""}</div>
+          ${ids ? `<div class="small muted">${ids}</div>` : ""}
+        </div>
+        <div class="small muted" style="max-width:340px">${esc(t.note)}</div>
+      </div>
+    `;
+  }
+
+  async function refreshPaymentViews(projectId, noticeMsg = "", noticeColor = "#fde68a") {
+    await openProjectModal(projectId, noticeMsg ? { text: noticeMsg, color: noticeColor } : null);
+    if (currentUser && (currentUser.role === "client" || currentUser.role === "admin")) {
+      loadClientDashboard();
+    } else if (isFreelancerLike()) {
+      loadFreelancerDashboard();
+    }
+  }
+
+  async function openProjectModal(projectId, preservedNotice = null) {
     const modal = $("mpDetailModal");
     const body = $("mpModalBody");
     const titleEl = $("mpModalTitle");
@@ -272,26 +307,31 @@
 
       // Milestones (visible to owner, hired freelancer, or admin)
       const msList = p.milestones || [];
+      const projTxs = p.transactions || [];
       const msSection = (isOwner || isHired) ? `
         <div class="panel" style="margin-top:12px">
-          <h4>Milestones &amp; Deliverables (${msList.length})</h4>
-          <p class="small muted">Sandbox payment integration only (no fake real charges or unverified escrow claims).</p>
+          <div class="panel-head">
+            <h4>Milestones &amp; Deliverables (${msList.length})</h4>
+            <span class="tag warn">Test mode - no real money</span>
+          </div>
+          <p class="small muted"><strong>Test mode - no real money.</strong> Payments use Razorpay Test Mode only after server-side signature verification. No real funds are charged and no escrow is claimed.</p>
           ${msList.map((m) => `
             <div class="panel-item">
               <div class="item-top">
                 <strong>${esc(m.title)} — ${fmtMoney(m.amount, m.currency)}</strong>
-                <span class="status ${m.status === "approved" || m.status === "paid_sandbox" ? "confirmed" : m.status === "submitted" ? "accept" : "unclear"}">${esc(m.status.replace("_", " ").toUpperCase())}</span>
+                <span class="status ${m.status === "approved" || m.status === "paid_sandbox" ? "confirmed" : m.status === "submitted" ? "accept" : "unclear"}">${esc(m.status.replace(/_/g, " ").toUpperCase())}</span>
               </div>
               <div class="small muted">${esc(m.description)} ${m.due_date ? `· Due ${esc(m.due_date)}` : ""}</div>
               ${m.deliverable_note ? `<div class="item-evidence">Deliverable: ${esc(m.deliverable_note)}</div>` : ""}
               ${m.client_feedback ? `<div class="small" style="color:#fde68a;margin-top:4px">Feedback: ${esc(m.client_feedback)}</div>` : ""}
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-                ${isHired && m.status !== "approved" ? `<button class="btn-sm ms-deliver-btn" data-mid="${esc(m.id)}" type="button">Submit Deliverable</button>` : ""}
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">
+                ${isHired && m.status !== "approved" && m.status !== "paid_sandbox" ? `<button class="btn-sm ms-deliver-btn" data-mid="${esc(m.id)}" type="button">Submit Deliverable</button>` : ""}
                 ${isOwner && m.status === "submitted" ? `
                   <button class="btn-sm confirm-yes-sm ms-review-btn" data-mid="${esc(m.id)}" data-dec="approved" type="button">Approve ✓</button>
                   <button class="btn-sm btn-danger ms-review-btn" data-mid="${esc(m.id)}" data-dec="revision_requested" type="button">Request Revision</button>
                 ` : ""}
-                ${isOwner && p.hired_freelancer_id ? `<button class="btn-sm ms-pay-btn" data-mid="${esc(m.id)}" type="button">Pay via Sandbox</button>` : ""}
+                ${isOwner && p.hired_freelancer_id && m.status !== "paid_sandbox" ? `<button class="btn-sm primary-btn ms-pay-btn" data-mid="${esc(m.id)}" type="button">Pay (Test Mode)</button>` : ""}
+                ${m.status === "paid_sandbox" ? `<span class="small" style="color:#86efac">✓ Paid (Test mode - no real money)</span>` : ""}
               </div>
             </div>
           `).join("") || '<p class="muted small">No milestones created yet.</p>'}
@@ -303,7 +343,11 @@
             </div>
             <button class="btn-sm" id="addMsBtn" type="button" style="margin-top:6px">＋ Add Milestone</button>
           ` : ""}
-          <div id="msNotice" class="small" style="margin-top:6px;color:#fde68a"></div>
+          <div id="msNotice" class="small" style="margin-top:8px;color:${esc((preservedNotice && preservedNotice.color) || "#fde68a")}">${preservedNotice && preservedNotice.text ? esc(preservedNotice.text) : ""}</div>
+          <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+            <div class="eyebrow" style="margin-bottom:6px">PAYMENT TRANSACTION HISTORY (${projTxs.length}) · TEST MODE - NO REAL MONEY</div>
+            <div id="msTransactionsList">${projTxs.length ? projTxs.map((t) => renderTxRow(t, false)).join("") : '<p class="muted small">No payment attempts recorded for this project yet.</p>'}</div>
+          </div>
         </div>
       ` : "";
 
@@ -469,14 +513,27 @@
 
       body.querySelectorAll(".ms-pay-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
+          if (btn.disabled) return;
+          const originalLabel = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = "Creating order…";
           try {
+            // Intentionally send no amount from browser; backend reads milestone amount from SQLite.
             const tx = await apiFetch(`/api/milestones/${encodeURIComponent(btn.dataset.mid)}/pay-sandbox`, { method: "POST" });
             if (tx.checkout && tx.checkout.provider === "razorpay_test") {
-              await openRazorpayTestCheckout(tx, projectId);
+              await openRazorpayTestCheckout(tx, projectId, btn, originalLabel);
             } else {
-              $("msNotice").textContent = `[${tx.status}] ${tx.note}`;
+              await refreshPaymentViews(projectId, `[${tx.status}] ${tx.note}`, tx.status === "failed" ? "#fca5a5" : "#fde68a");
             }
-          } catch (err) { $("msNotice").textContent = err.message; }
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = originalLabel;
+            const notice = $("msNotice");
+            if (notice) {
+              notice.style.color = "#fca5a5";
+              notice.textContent = err.message;
+            }
+          }
         });
       });
 
@@ -530,7 +587,9 @@
         <div class="stat"><span class="stat-icon yellow">✉</span><strong>${propsCnt}</strong><small>PROPOSALS</small></div>
         <div class="stat"><span class="stat-icon green">✓</span><strong>${doneCnt}</strong><small>COMPLETED</small></div>
       `;
-      $("cdGwStatus").textContent = gw.active_gateway ? `SANDBOX: ${gw.active_gateway.toUpperCase()}` : "GATEWAY KEY NOT SET";
+      $("cdGwStatus").textContent = gw.live_keys_rejected && !gw.active_gateway
+        ? "Test mode - no real money · LIVE KEY REJECTED"
+        : (gw.active_gateway ? `Test mode - no real money · ${gw.active_gateway.toUpperCase()}` : "Test mode - no real money · KEY NOT SET");
       $("cdProjectsList").innerHTML = mine.length ? mine.map((p) => `
         <div class="history-row">
           <div>
@@ -541,9 +600,7 @@
         </div>
       `).join("") : '<p class="muted small">You have not published any projects yet.</p>';
       $("cdProjectsList").querySelectorAll(".cd-open-btn").forEach((b) => b.addEventListener("click", () => openProjectModal(b.dataset.id)));
-      $("cdTransactionsList").innerHTML = txs.length ? txs.map((t) => `
-        <div class="history-row"><div><strong>${esc(t.milestone_title)}</strong> <span class="muted small">(${esc(t.project_title)})</span><div class="history-meta">${fmtMoney(t.amount, t.currency)} · ${esc(t.gateway)} · <strong>${esc(t.status)}</strong></div></div><div class="small muted" style="max-width:340px">${esc(t.note)}</div></div>
-      `).join("") : `<p class="muted small">${esc(gw.note)}</p>`;
+      $("cdTransactionsList").innerHTML = txs.length ? txs.map((t) => renderTxRow(t, true)).join("") : `<p class="muted small">${esc(gw.note)}</p>`;
     } catch (err) {
       $("cdError").textContent = err.message;
     }
@@ -618,9 +675,7 @@
       `).join("") : '<p class="muted small">No proposals submitted yet.</p>';
       $("fdProposalsList").querySelectorAll(".fd-open-btn").forEach((b) => b.addEventListener("click", () => openProjectModal(b.dataset.id)));
 
-      $("fdTransactionsList").innerHTML = txs.length ? txs.map((t) => `
-        <div class="history-row"><div><strong>${esc(t.milestone_title)}</strong><div class="history-meta">${fmtMoney(t.amount, t.currency)} · ${esc(t.status)}</div></div><span class="small muted">${esc(t.note)}</span></div>
-      `).join("") : '<p class="muted small">No payment transactions recorded yet.</p>';
+      $("fdTransactionsList").innerHTML = txs.length ? txs.map((t) => renderTxRow(t, true)).join("") : '<p class="muted small">No payment transactions recorded yet (Test mode - no real money).</p>';
     } catch (err) {
       $("fpMsg").textContent = err.message;
     }
@@ -674,26 +729,83 @@
     });
   }
 
-  async function openRazorpayTestCheckout(tx, projectId) {
-    const notice = $("msNotice");
+  async function reportRazorpayAttempt(txId, orderId, outcome, reason) {
+    try {
+      await apiFetch("/api/payments/razorpay/attempt-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tx_id: txId,
+          razorpay_order_id: orderId || "",
+          outcome,
+          reason: String(reason || "").slice(0, 220),
+        }),
+      });
+    } catch (_) {
+      // Non-fatal: server will still never mark milestone paid without verified HMAC signature.
+    }
+  }
+
+  async function openRazorpayTestCheckout(tx, projectId, triggerBtn = null, originalLabel = "Pay (Test Mode)") {
+    const restoreBtn = () => {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = originalLabel;
+      }
+    };
     const ck = tx.checkout;
     if (!ck || !ck.key_id || !ck.order_id) {
-      if (notice) notice.textContent = `[${tx.status}] ${tx.note}`;
+      restoreBtn();
+      await refreshPaymentViews(projectId, `[${tx.status}] ${tx.note}`, "#fde68a");
+      return;
+    }
+    if (!String(ck.key_id).startsWith("rzp_test_")) {
+      restoreBtn();
+      await refreshPaymentViews(projectId, "Blocked: Only Razorpay Test Mode keys (rzp_test_*) are allowed.", "#fca5a5");
       return;
     }
     const loaded = await loadRazorpayCheckoutScript();
     if (!loaded || !window.Razorpay) {
-      if (notice) notice.textContent = `Order created (${ck.order_id}), but Razorpay Checkout script could not load. Complete payment only via verified Test Mode checkout.`;
+      await reportRazorpayAttempt(tx.id, ck.order_id, "failed", "Razorpay Checkout script failed to load.");
+      restoreBtn();
+      await refreshPaymentViews(
+        projectId,
+        `Order created (${ck.order_id}), but Razorpay Checkout script could not load. Milestone was NOT marked paid.`,
+        "#fca5a5",
+      );
       return;
     }
+
+    let settled = false;
     const rzp = new window.Razorpay({
       key: ck.key_id,
       amount: ck.amount,
       currency: ck.currency,
-      name: ck.name || "BriefReady (Test Mode)",
-      description: ck.description || "Milestone Test Payment",
+      name: ck.name || "BriefReady (Test mode - no real money)",
+      description: ck.description || "Milestone Test Payment - no real money",
       order_id: ck.order_id,
+      prefill: currentUser ? { name: currentUser.full_name || "", email: currentUser.email || "" } : undefined,
+      theme: { color: "#9333ea" },
+      modal: {
+        ondismiss: async () => {
+          if (settled) return;
+          settled = true;
+          await reportRazorpayAttempt(tx.id, ck.order_id, "cancelled", "Checkout closed by user.");
+          restoreBtn();
+          await refreshPaymentViews(
+            projectId,
+            "Payment cancelled before completion. Milestone was NOT marked paid.",
+            "#fde68a",
+          );
+        },
+      },
       handler: async (resp) => {
+        settled = true;
+        const notice = $("msNotice");
+        if (notice) {
+          notice.style.color = "#fde68a";
+          notice.textContent = "Verifying payment signature on server…";
+        }
         try {
           const verified = await apiFetch("/api/payments/razorpay/verify", {
             method: "POST",
@@ -706,14 +818,33 @@
             }),
           });
           if (verified && verified.verified) {
-            if (notice) notice.textContent = "✓ Razorpay Test Mode payment verified server-side.";
-            openProjectModal(projectId);
+            const msg = verified.already_verified
+              ? "✓ Payment was already verified (Test mode - no real money). Status: paid_sandbox."
+              : "✓ Razorpay Test Mode payment verified server-side (Test mode - no real money). Status: paid_sandbox.";
+            await refreshPaymentViews(projectId, msg, "#86efac");
+          } else {
+            restoreBtn();
+            await refreshPaymentViews(projectId, "Payment could not be verified. Milestone was NOT marked paid.", "#fca5a5");
           }
         } catch (err) {
-          if (notice) notice.textContent = `Verification failed: ${err.message}`;
+          restoreBtn();
+          await refreshPaymentViews(projectId, `Verification failed: ${err.message}`, "#fca5a5");
         }
       },
     });
+    if (typeof rzp.on === "function") {
+      rzp.on("payment.failed", async (resp) => {
+        settled = true;
+        const desc = (resp && resp.error && (resp.error.description || resp.error.reason)) || "Payment failed in Razorpay Checkout.";
+        await reportRazorpayAttempt(tx.id, ck.order_id, "failed", desc);
+        restoreBtn();
+        await refreshPaymentViews(
+          projectId,
+          `Payment failed: ${desc} Milestone was NOT marked paid.`,
+          "#fca5a5",
+        );
+      });
+    }
     rzp.open();
   }
 

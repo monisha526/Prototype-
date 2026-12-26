@@ -16,7 +16,7 @@ BRIEFREADY_UPLOAD_DIR=/data/uploads
 # AI provider (optional; backend-only)
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_MODEL=gemini-3.6-flash
 GEMINI_API_VERSION=v1beta
 
 # Email verification & password reset (choose resend or smtp)
