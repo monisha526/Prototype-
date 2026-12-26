@@ -132,23 +132,28 @@ def analyze_budget_and_effort(
     if deadline == "To be confirmed" and re.search(r"\basap\b|\burgently\b", low):
         deadline = "Urgent / ASAP (exact date to be confirmed)"
 
-    # Hidden effort drivers based on detected scope
+    # Hidden effort drivers based on active (non-negated) scope
+    from services.fallback_engine import is_text_negating_term
+
+    def _active(terms: List[str]) -> bool:
+        return any(k in low for k in terms) and not is_text_negating_term(text, terms)
+
     effort_drivers: List[str] = []
-    if any(k in low for k in ["payment", "checkout", "razorpay", "stripe", "payout"]):
+    if _active(["payment", "checkout", "razorpay", "stripe", "payout"]):
         effort_drivers.append("Payment gateway KYC/API setup, webhook verification, failure handling, and refund edge cases.")
-    if any(k in low for k in ["multi-vendor", "multi vendor", "marketplace", "payout"]):
+    if _active(["multi-vendor", "multi vendor", "marketplace", "payout"]):
         effort_drivers.append("Vendor onboarding, commission splits, payout reconciliation, and role-based permissions.")
-    if any(k in low for k in ["delivery tracking", "live tracking", "google maps", "gps"]):
+    if _active(["delivery tracking", "live tracking", "google maps", "gps"]):
         effort_drivers.append("Map API billing setup, real-time location state sync, and driver/customer status views.")
-    if any(k in low for k in ["login", "sign up", "auth", "otp"]):
+    if _active(["login", "sign up", "auth", "otp"]):
         effort_drivers.append("Password reset, session security, OTP/email verification, and role access rules.")
-    if any(k in low for k in ["admin", "dashboard", "csv", "analytics"]):
+    if _active(["admin", "dashboard", "csv", "analytics"]):
         effort_drivers.append("Admin CRUD screens, data validation, search/filtering, and secure role guards.")
-    if any(k in low for k in ["whatsapp", "email", "sms", "notification"]):
+    if _active(["whatsapp", "email", "sms", "notification"]):
         effort_drivers.append("Provider account approval, message template compliance, and retry/delivery logging.")
-    if any(k in low for k in ["gst", "invoic"]):
+    if _active(["gst", "invoic"]):
         effort_drivers.append("Tax calculation rules, sequential invoice numbering, and downloadable PDF receipts.")
-    if any(k in low for k in ["video", "streaming", "course"]):
+    if _active(["video", "streaming", "course"]):
         effort_drivers.append("Video hosting/CDN bandwidth, access protection, and playback buffering across devices.")
     if not effort_drivers:
         effort_drivers.append("QA testing across devices, deployment configuration, security hardening, and handover docs.")
@@ -190,20 +195,23 @@ INTEGRATION_RULES: List[Tuple[str, str, List[str], str]] = [
 
 
 def detect_integrations(text: str) -> List[IntegrationItem]:
-    """Feature 11: Detect third-party integrations, tagging each as client_stated or ai_suggested."""
+    """Feature 11: Detect third-party integrations, skipping explicitly negated mentions."""
+    from services.fallback_engine import is_text_negating_term
+
     low = text.lower()
     items: List[IntegrationItem] = []
     seen = set()
     idx = 1
 
     for name, category, keywords, details in INTEGRATION_RULES:
+        if is_text_negating_term(text, keywords):
+            continue
         matched_kw = None
         for kw in keywords:
             if kw in low:
                 matched_kw = kw
                 break
         if matched_kw:
-            # Find verbatim snippet around matched keyword
             pos = low.find(matched_kw)
             quote = text[pos:pos + len(matched_kw)] if pos != -1 else matched_kw
             seen.add(name)
@@ -222,7 +230,7 @@ def detect_integrations(text: str) -> List[IntegrationItem]:
 
     # AI/rule suggested integrations based on project type — NEVER auto-scope
     if any(k in low for k in ["e-commerce", "ecommerce", "marketplace", "delivery", "order", "bakery"]):
-        if not any("Email" in s for s in seen):
+        if not any("Email" in s for s in seen) and not is_text_negating_term(text, ["email", "mail"]):
             items.append(
                 IntegrationItem(
                     id=f"int-{idx}",
@@ -235,7 +243,7 @@ def detect_integrations(text: str) -> List[IntegrationItem]:
                 )
             )
             idx += 1
-    if any(k in low for k in ["login", "sign up", "auth"]) and not any("SMS" in s for s in seen):
+    if any(k in low for k in ["login", "sign up", "auth"]) and not is_text_negating_term(text, ["login", "sign up", "auth"]) and not any("SMS" in s for s in seen):
         items.append(
             IntegrationItem(
                 id=f"int-{idx}",
@@ -430,11 +438,13 @@ def detect_contradictions(
 
 def suggest_dependencies(text: str, integrations: List[IntegrationItem]) -> List[DependencyItem]:
     """Feature 6b: Suggest technical/operational dependencies — NEVER as automatic scope."""
+    from services.fallback_engine import is_text_negating_term
+
     low = text.lower()
     deps: List[DependencyItem] = []
     idx = 1
 
-    if any(k in low for k in ["payment", "checkout", "razorpay", "stripe"]):
+    if any(k in low for k in ["payment", "checkout", "razorpay", "stripe"]) and not is_text_negating_term(text, ["payment", "checkout", "razorpay", "stripe"]):
         deps.append(
             DependencyItem(
                 id=f"dep-{idx}",
@@ -444,7 +454,7 @@ def suggest_dependencies(text: str, integrations: List[IntegrationItem]) -> List
             )
         )
         idx += 1
-    if any(k in low for k in ["delivery tracking", "live tracking", "google maps"]):
+    if any(k in low for k in ["delivery tracking", "live tracking", "google maps"]) and not is_text_negating_term(text, ["delivery tracking", "live tracking", "google maps"]):
         deps.append(
             DependencyItem(
                 id=f"dep-{idx}",
@@ -454,7 +464,7 @@ def suggest_dependencies(text: str, integrations: List[IntegrationItem]) -> List
             )
         )
         idx += 1
-    if any(k in low for k in ["whatsapp", "email"]):
+    if any(k in low for k in ["whatsapp", "email"]) and not is_text_negating_term(text, ["whatsapp", "email"]):
         deps.append(
             DependencyItem(
                 id=f"dep-{idx}",
@@ -464,7 +474,7 @@ def suggest_dependencies(text: str, integrations: List[IntegrationItem]) -> List
             )
         )
         idx += 1
-    if any(k in low for k in ["login", "sign up", "auth"]):
+    if any(k in low for k in ["login", "sign up", "auth"]) and not is_text_negating_term(text, ["login", "sign up", "auth"]):
         deps.append(
             DependencyItem(
                 id=f"dep-{idx}",

@@ -7,19 +7,35 @@ from typing import List, Optional, Tuple
 
 from schemas import (
     AnalysisResponse,
+    BriefDraft,
     CompareResponse,
+    ExcludedRequirementItem,
     QuestionItem,
     ReadinessBreakdown,
     RequirementItem,
+    RiskSummaryItem,
 )
+from services.analysis_modules import (
+    analyze_budget_and_effort,
+    build_expectation_simulator,
+    detect_contradictions,
+    generate_failure_scenarios,
+    generate_guardrail_clauses,
+    predict_scope_creep,
+)
+from services.brief_builder import build_traceable_brief
 from services.extractor import MAX_INPUT_CHARS, MIN_INPUT_CHARS
 from services.fallback_engine import (
+    _NEGATION_PREFIX_RE,
+    _TRAILING_NEGATION_RE,
     build_highlights,
     calculate_readiness,
     compare_messages_basic,
     is_off_topic,
+    is_text_negating_term,
     run_fallback_analysis,
 )
+from services.multilingual import build_prioritized_questions, build_reply_pack
 
 
 class AnalysisInputError(Exception):
@@ -152,12 +168,118 @@ def recalculate_readiness(
     return calculate_readiness(requirements, contradictions_count, questions)
 
 
+def _apply_negation_guard(
+    source_text: str,
+    requirements: List[RequirementItem],
+    existing_excluded: List[ExcludedRequirementItem],
+) -> Tuple[List[RequirementItem], List[ExcludedRequirementItem]]:
+    """Never allow a negated/excluded client statement (e.g. 'I don't need login') to stay confirmed."""
+    kept: List[RequirementItem] = []
+    excluded: List[ExcludedRequirementItem] = list(existing_excluded)
+    excl_keys = {e.item.lower() for e in excluded}
+    excl_idx = len(excluded) + 1
+
+    for req in requirements:
+        if req.status != "confirmed":
+            kept.append(req)
+            continue
+        is_neg = False
+        ev_quote = req.evidence_quote or ""
+        if req.verified_quote and ev_quote:
+            # Check direct quote negation
+            q_low = ev_quote.lower()
+            if _TRAILING_NEGATION_RE.search(q_low) or _NEGATION_PREFIX_RE.search(q_low):
+                is_neg = True
+            elif req.start_offset is not None and req.end_offset is not None:
+                # Inspect the local clause prefix directly preceding the quote
+                prefix_start = max(0, req.start_offset - 45)
+                local_prefix = source_text[prefix_start:req.start_offset]
+                # Stop at previous sentence boundary
+                for sep in (".", ";", "\n", "!", "?"):
+                    pos = local_prefix.rfind(sep)
+                    if pos != -1:
+                        local_prefix = local_prefix[pos + 1:]
+                local_suffix = source_text[req.end_offset:min(len(source_text), req.end_offset + 28)]
+                for sep in (".", ";", "\n", "!", "?", ","):
+                    pos = local_suffix.find(sep)
+                    if pos != -1:
+                        local_suffix = local_suffix[:pos]
+                if _NEGATION_PREFIX_RE.search(local_prefix.lower()) and not re.search(
+                    r"\b(?:but\s+we\s+need|however|we\s+need|i\s+need|must\s+have)\b",
+                    local_prefix.lower()[-25:],
+                ):
+                    is_neg = True
+                elif _TRAILING_NEGATION_RE.search(local_suffix.lower()):
+                    is_neg = True
+            # Fallback: check full-text negation for key words in item name
+            if not is_neg:
+                key_tokens = [w.lower() for w in re.findall(r"[A-Za-z]{4,}", req.item) if w.lower() not in ("and", "with", "for", "from", "system", "module", "feature")]
+                if key_tokens and is_text_negating_term(source_text, key_tokens):
+                    is_neg = True
+
+        if is_neg:
+            if req.item.lower() not in excl_keys:
+                excluded.append(
+                    ExcludedRequirementItem(
+                        id=f"excl-{excl_idx}",
+                        item=req.item,
+                        evidence_quote=ev_quote or req.item,
+                        verified_quote=req.verified_quote,
+                        start_offset=req.start_offset,
+                        end_offset=req.end_offset,
+                        reason="Negation guard caught explicit client exclusion — never confirmed as scope.",
+                        category=req.category,
+                    )
+                )
+                excl_keys.add(req.item.lower())
+                excl_idx += 1
+            continue
+        kept.append(req)
+    return kept, excluded
+
+
+def _merge_extra_questions(
+    questions: List[QuestionItem],
+    extra_questions: List[str],
+) -> List[QuestionItem]:
+    """Append unique LLM-proposed clarification questions without duplicating existing ones."""
+    if not extra_questions:
+        return questions
+    merged = list(questions)
+    seen = {re.sub(r"\s+", " ", q.question.strip().lower()) for q in merged}
+    next_idx = len(merged) + 1
+    for raw_q in extra_questions:
+        clean_q = (raw_q or "").strip()
+        if len(clean_q) < 8:
+            continue
+        norm = re.sub(r"\s+", " ", clean_q.lower())
+        if norm in seen:
+            continue
+        seen.add(norm)
+        merged.append(
+            QuestionItem(
+                id=f"q-{next_idx}",
+                priority="medium",
+                topic="LLM Clarification",
+                question=clean_q,
+                question_english=clean_q,
+                why_needed="Suggested by AI requirement analysis to prevent ambiguity.",
+                status="pending",
+                client_reply="",
+            )
+        )
+        next_idx += 1
+        if len(merged) >= 16:
+            break
+    return merged
+
+
 def analyze_brief(
     text: str,
     project_name: str = "Untitled project",
     llm_transport_fn=None,
 ) -> AnalysisResponse:
-    """Run validation, optional LLM (with fallback), strict quote verification, and offset highlighting."""
+    """Run validation, optional LLM (with fallback), strict quote verification, negation guard, and brief sync."""
     cleaned_text = validate_client_text(text)
     safe_name = (project_name or "Untitled project").strip() or "Untitled project"
 
@@ -168,7 +290,10 @@ def analyze_brief(
     analysis_mode_label = "Heuristic Fallback Mode (rule-based, no LLM key configured)"
     llm_warning: Optional[str] = None
     candidate_reqs = result.requirements
+    candidate_excluded = list(result.excluded_requirements)
+    extra_questions: List[str] = []
     intent = result.intent
+    used_llm = False
 
     from services.llm_provider import run_llm_extraction
 
@@ -177,6 +302,7 @@ def analyze_brief(
         llm_warning = warning
         analysis_mode_label = f"Heuristic Fallback Mode (LLM {provider_name} failed — fell back to rules)"
     elif llm_out and provider_name:
+        used_llm = True
         analysis_mode = f"llm:{provider_name}"
         analysis_mode_label = f"LLM-assisted ({provider_name}) + Verbatim Quote Verification"
         llm_reqs: List[RequirementItem] = [
@@ -193,6 +319,32 @@ def analyze_brief(
             for idx, r in enumerate(llm_out.requirements, start=1)
         ]
         candidate_reqs = llm_reqs
+        extra_questions = list(llm_out.extra_questions or [])
+
+        # Merge LLM-detected exclusions with verbatim verification
+        excl_keys = {e.item.lower() for e in candidate_excluded}
+        next_excl = len(candidate_excluded) + 1
+        for raw_ex in (llm_out.excluded_items or []):
+            ex_item = str(raw_ex.get("item") or "").strip()
+            ex_quote = str(raw_ex.get("evidence_quote") or "").strip()
+            if not ex_item or ex_item.lower() in excl_keys:
+                continue
+            start, end = _locate_quote_in_source(cleaned_text, ex_quote)
+            candidate_excluded.append(
+                ExcludedRequirementItem(
+                    id=f"excl-llm-{next_excl}",
+                    item=ex_item,
+                    evidence_quote=cleaned_text[start:end] if (start is not None and end is not None) else ex_quote,
+                    verified_quote=(start is not None),
+                    start_offset=start,
+                    end_offset=end,
+                    reason=str(raw_ex.get("reason") or "Explicitly excluded by client.").strip(),
+                    category=str(raw_ex.get("category") or "functional").strip(),
+                )
+            )
+            excl_keys.add(ex_item.lower())
+            next_excl += 1
+
         if llm_out.intent:
             intent = intent.model_copy(
                 update={
@@ -204,6 +356,8 @@ def analyze_brief(
 
     # Always run independent evidence verification pass (rejects fabricated quotes from any engine)
     verified_reqs = verify_evidence_quotes(cleaned_text, candidate_reqs)
+    # Always run independent negation guard (prevents "I don't need login" from ever being confirmed)
+    verified_reqs, verified_excluded = _apply_negation_guard(cleaned_text, verified_reqs, candidate_excluded)
     highlights = build_highlights(verified_reqs)
 
     confirmed = [r for r in verified_reqs if r.status == "confirmed"]
@@ -211,10 +365,69 @@ def analyze_brief(
     conflict = [r for r in verified_reqs if r.status == "conflict"]
     missing = [r for r in verified_reqs if r.status == "missing"]
 
+    # When LLM output was applied, rebuild downstream risk/question/brief artifacts so everything stays synchronized
+    contradictions = result.contradictions
+    budget_effort = result.budget_effort
+    integrations = result.integrations
+    dependencies = result.dependencies
+    scope_creep_risks = result.scope_creep_risks
+    guardrail_clauses = result.guardrail_clauses
+    expectations = result.expectations
+    failure_scenarios = result.failure_scenarios
+    questions = result.questions
+    reply_pack = result.reply_pack
+    risks = result.risks
+
+    if used_llm:
+        budget_effort = analyze_budget_and_effort(cleaned_text, verified_reqs)
+        contradictions = detect_contradictions(cleaned_text, verified_reqs, budget_effort)
+        scope_creep_risks = predict_scope_creep(verified_reqs, contradictions, budget_effort)
+        guardrail_clauses = generate_guardrail_clauses(verified_reqs, contradictions, budget_effort)
+        expectations = build_expectation_simulator(verified_reqs, budget_effort, integrations)
+        failure_scenarios = generate_failure_scenarios(verified_reqs, contradictions, budget_effort, integrations)
+        questions = _merge_extra_questions(
+            build_prioritized_questions(verified_reqs, contradictions, result.language),
+            extra_questions,
+        )
+        reply_pack = build_reply_pack(safe_name, questions, result.language)
+        risks = []
+        for c in contradictions:
+            risks.append(RiskSummaryItem(level=c.severity, title=c.title, detail=c.detail))
+        for s in result.tone_meter.signals[:3]:
+            risks.append(RiskSummaryItem(level=s.level, title=s.category, detail=s.collaboration_note))
+        for sc in scope_creep_risks[:2]:
+            risks.append(RiskSummaryItem(level=sc.level, title=sc.title, detail=sc.impact))
+        if not risks:
+            risks.append(
+                RiskSummaryItem(
+                    level="low",
+                    title="No major contradiction signals",
+                    detail="Still review unclear and missing items with the client before locking final scope.",
+                )
+            )
+
     readiness = calculate_readiness(
         verified_reqs,
-        contradictions_count=len(result.contradictions),
-        questions=result.questions,
+        contradictions_count=len(contradictions),
+        questions=questions,
+    )
+
+    brief_md = build_traceable_brief(
+        project_name=safe_name,
+        source_text=cleaned_text,
+        requirements=verified_reqs,
+        questions=questions,
+        budget_effort=budget_effort,
+        language=result.language,
+        integrations=integrations,
+        dependencies=dependencies,
+        contradictions=contradictions,
+        recommendations=result.recommendations,
+        guardrail_clauses=guardrail_clauses,
+        excluded_requirements=verified_excluded,
+        readiness=readiness,
+        analysis_mode_label=analysis_mode_label,
+        approval_status="Draft — Human Review Required",
     )
 
     return result.model_copy(
@@ -228,9 +441,21 @@ def analyze_brief(
             "unclear": unclear,
             "conflict": conflict,
             "missing": missing,
+            "excluded_requirements": verified_excluded,
             "highlights": highlights,
+            "contradictions": contradictions,
+            "scope_creep_risks": scope_creep_risks,
+            "guardrail_clauses": guardrail_clauses,
+            "budget_effort": budget_effort,
+            "expectations": expectations,
+            "failure_scenarios": failure_scenarios,
+            "questions": questions,
+            "reply_pack": reply_pack,
+            "risks": risks,
             "readiness": readiness,
             "score": readiness.score,
+            "brief": brief_md,
+            "brief_draft": BriefDraft(markdown=brief_md, version=1, human_review_required=True),
         }
     )
 

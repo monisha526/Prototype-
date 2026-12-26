@@ -24,6 +24,7 @@ from schemas import (
     CompareResponse,
     ContradictionItem,
     DependencyItem,
+    ExcludedRequirementItem,
     ExpectationItem,
     FailureScenario,
     GuardrailClause,
@@ -248,31 +249,160 @@ def detect_language_basic(text: str) -> LanguageInfo:
     )
 
 
+NEGATION_MARKERS = [
+    "don't need", "do not need", "dont need", "don't want", "do not want", "dont want",
+    "don't require", "do not require", "dont require", "don't include", "do not include",
+    "no need for", "no need of", "no need to", "not needed", "not required", "isn't needed",
+    "is not needed", "aren't needed", "are not needed", "won't need", "will not need",
+    "no longer need", "never need", "skip ", "exclude ", "excluding ", "without ",
+    "omit ", "avoid ", "drop ", "no ", "none of",
+    # Tanglish
+    "vendam", "venda", "venam", "thevai illa", "thevai illai", "illama",
+    # Hindi
+    "नहीं चाहिए", "नही चाहिए", "जरूरत नहीं", "ज़रुरी नहीं", "nahi chahiye", "zarurat nahi",
+    # Tamil
+    "வேண்டாம்", "தேவை இல்லை", "இல்லாமல்",
+    # Spanish / French
+    "no necesito", "no quiero", "sin ", "pas besoin", "sans ", "ne veux pas",
+]
+
+_NEGATION_PREFIX_RE = re.compile(
+    r"(?:\b(?:don'?t|do\s+not|dont|doesn'?t|does\s+not|won'?t|will\s+not|not|no\s+need\s+(?:for|of|to)|"
+    r"no\s+longer\s+need|never\s+need|skip|exclude|excluding|without|omit|avoid|drop|disable|no)\b"
+    r"(?:\s+(?:need|want|require|include|add|have|any|a|an|the|separate|extra))*"
+    r"|\b(?:vendam|venda|venam|thevai\s+illa(?:i)?|nahi\s+chahiye|zarurat\s+nahi)\b"
+    r"|नहीं\s*चाहिए|नही\s*चाहिए|जरूरत\s*नहीं|வேண்டாம்|தேவை\s*இல்லை|இல்லாமல்"
+    r"|\b(?:no\s+necesito|no\s+quiero|sin|pas\s+besoin(?:\s+de)?|sans|ne\s+veux\s+pas)\b)",
+    flags=re.IGNORECASE,
+)
+
+_TRAILING_NEGATION_RE = re.compile(
+    r"(?:\b(?:is|are|isn'?t|aren'?t)?\s*(?:not\s+needed|not\s+required|not\s+necessary|unnecessary|excluded|skipped|removed|optional\s+only\s*-\s*skip)\b"
+    r"|\b(?:vendam|venda|venam|thevai\s+illa(?:i)?|nahi\s+chahiye)\b"
+    r"|नहीं\s*चाहिए|नही\s*चाहिए|வேண்டாம்|தேவை\s*இல்லை)",
+    flags=re.IGNORECASE,
+)
+
+
+def _kw_matches(text_low: str, kw: str) -> bool:
+    """Boundary-aware matching for ASCII words; substring matching for Indic/non-Latin scripts."""
+    kw_clean = kw.strip().lower()
+    if not kw_clean:
+        return False
+    # Non-ASCII scripts (Tamil, Devanagari, currency symbols, accented words) use substring match
+    if any(ord(ch) > 127 for ch in kw_clean):
+        return kw_clean in text_low
+    # Multi-word phrases match with word boundaries at edges
+    pattern = rf"(?<![a-z0-9]){re.escape(kw_clean)}(?![a-z0-9])"
+    return bool(re.search(pattern, text_low))
+
+
+def _is_negated_segment(segment_low: str, matched_kws: List[str]) -> bool:
+    """Return True if a matched keyword in segment_low is explicitly negated or excluded."""
+    if not segment_low:
+        return False
+    # Trailing negation like "login is not needed" or "login vendam"
+    if _TRAILING_NEGATION_RE.search(segment_low):
+        return True
+    # Leading negation appearing BEFORE the matched keyword in the same segment
+    for kw in matched_kws:
+        kw_clean = kw.strip().lower()
+        if not kw_clean:
+            continue
+        pos = segment_low.find(kw_clean)
+        if pos == -1:
+            continue
+        prefix = segment_low[:pos]
+        if _NEGATION_PREFIX_RE.search(prefix):
+            # Ensure no affirmative restart like "no login, we need payment" sits between negation and kw
+            if not re.search(r"\b(?:but\s+we\s+need|we\s+need|i\s+need|must\s+have|want\s+to\s+add)\b", prefix[-45:]):
+                return True
+    return False
+
+
+def is_text_negating_term(text: str, terms: List[str]) -> bool:
+    """Public helper for checking whether ALL mentions of terms in text are negated."""
+    low = (text or "").lower()
+    if not low or not terms:
+        return False
+    clauses = _split_clauses_with_spans(text)
+    saw_positive = False
+    saw_negated = False
+    for clause, _, _ in clauses:
+        for seg in re.split(r"\b(?:but|however|except|whereas|although)\b", clause, flags=re.IGNORECASE):
+            seg_clean = seg.strip().lower()
+            if not seg_clean:
+                continue
+            parts = _split_feature_list_items(seg)
+            list_negated = False
+            for part in parts:
+                part_low = part.lower()
+                hits = [t for t in terms if _kw_matches(part_low, t)]
+                if _is_negated_segment(part_low, hits) or (
+                    _NEGATION_PREFIX_RE.search(part_low) and any(h in part_low for h in hits)
+                ):
+                    list_negated = True
+                if not hits:
+                    # Check if this bare phrase starts a negation list like "don't need login"
+                    if _NEGATION_PREFIX_RE.search(part_low) and not re.search(r"\b(?:we\s+need|i\s+need|must\s+have)\b", part_low):
+                        list_negated = True
+                    elif re.search(r"\b(?:we\s+need|i\s+need|add|include|must\s+have|want)\b", part_low):
+                        list_negated = False
+                    continue
+                if _is_negated_segment(part_low, hits) or list_negated:
+                    saw_negated = True
+                else:
+                    saw_positive = True
+    return saw_negated and not saw_positive
+
+
 def _split_clauses_with_spans(text: str) -> List[Tuple[str, int, int]]:
-    """Split text into sentences/lines AND preserve exact character offsets."""
+    """Split text into sentences/lines AND preserve exact character offsets.
+
+    Splits on newlines, semicolons, !, ?, |, ।, and sentence-ending periods
+    while preserving decimals (e.g. £2.5k, 1.5) and common abbreviations (Rs., etc.).
+    """
     clauses: List[Tuple[str, int, int]] = []
-    # Split on newlines, periods (not decimals), semicolons, exclamation/question marks
-    for m in re.finditer(r"[^\n;!?|।]+(?:[!?।]|\.(?!\d)|$)", text):
-        raw = m.group(0)
+    # Find boundary positions
+    bounds: List[int] = [0]
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch in "\n;!?|।":
+            bounds.append(i + 1)
+        elif ch == ".":
+            prev_word = text[max(0, i - 4):i].lower()
+            is_decimal = (i > 0 and text[i - 1].isdigit() and i + 1 < n and text[i + 1].isdigit())
+            is_abbrev = bool(re.search(r"(?:^|[^a-z])(?:rs|etc|e\.g|i\.e|mr|ms|dr|no|vs)$", prev_word))
+            next_is_sep = (i + 1 >= n) or text[i + 1].isspace()
+            if not is_decimal and not is_abbrev and next_is_sep:
+                bounds.append(i + 1)
+        i += 1
+    if bounds[-1] != n:
+        bounds.append(n)
+
+    for s, e in zip(bounds, bounds[1:]):
+        raw = text[s:e]
         stripped = raw.strip(" \t\r\n•-*")
         if not stripped:
             continue
-        start = m.start() + raw.find(stripped)
+        start = s + raw.find(stripped)
         end = start + len(stripped)
         clauses.append((stripped, start, end))
     return clauses
 
 
 def _split_feature_list_items(clause: str) -> List[str]:
-    """Split comma/and lists like 'login, payment, delivery tracking' into atomic phrases."""
-    # Remove leading filler like "It should have" / "we need"
+    """Split comma/and/or lists like 'login, payment, delivery tracking' into atomic phrases."""
+    # Remove leading affirmative filler like "It should have" / "we need" (NEVER strip negations!)
     cleaned = re.sub(
         r"^(?:it should have|should have|we need|i need|must have|need|with|also add|include|features?:?)\s+",
         "",
         clause.strip(),
         flags=re.IGNORECASE,
     )
-    parts = re.split(r",(?!\d)|\band\b|\bऔर\b|\bமற்றும்\b|\bet\b|\by\b", cleaned)
+    parts = re.split(r",(?!\d)|\band\b|\bor\b|\bऔर\b|\bமற்றும்\b|\bet\b|\by\b", cleaned, flags=re.IGNORECASE)
     return [p.strip(" .!?।;:") for p in parts if len(p.strip(" .!?।;:")) >= 2]
 
 
@@ -289,92 +419,175 @@ def find_quote_span(source_text: str, quote: str) -> Tuple[Optional[int], Option
     return None, None
 
 
-def extract_requirements_and_highlights(text: str) -> List[RequirementItem]:
-    """Feature 4: Split feature lists & classify into confirmed / unclear / conflict / missing."""
+def extract_requirements_and_exclusions(
+    text: str,
+) -> Tuple[List[RequirementItem], List[ExcludedRequirementItem]]:
+    """Feature 4 + negation guard: Split lists, classify requirements, and capture explicit exclusions.
+
+    Crucial guarantee: If a client says "I don't need login" (or "no admin dashboard",
+    "without payment", etc.), that item is placed in `excluded_requirements` and NEVER
+    marked as 'confirmed' (and not reported as 'missing').
+    """
     low_full = text.lower()
     clauses = _split_clauses_with_spans(text)
     found_map: Dict[str, RequirementItem] = {}
+    excluded_map: Dict[str, ExcludedRequirementItem] = {}
     used_canonical = set()
+    excluded_canonical = set()
     req_idx = 1
+    excl_idx = 1
 
-    has_simple = any(w in low_full for w in CONFLICT_WORDS_SIMPLE)
+    has_simple = any(_kw_matches(low_full, w) for w in CONFLICT_WORDS_SIMPLE)
     has_complex = any(w in low_full for w in CONFLICT_WORDS_COMPLEX)
     global_complexity_conflict = has_simple and has_complex
 
     for clause, c_start, c_end in clauses:
-        sub_items = _split_feature_list_items(clause)
-        clause_low = clause.lower()
-        clause_vague = any(vp in clause_low for vp in VAGUE_PHRASES)
+        # Split on contrastive conjunctions so "We need catalog, but no login or admin" splits cleanly
+        segments = [s.strip(" ,.") for s in re.split(r"\b(?:but|however|except|whereas|although)\b", clause, flags=re.IGNORECASE) if s.strip(" ,.")]
+        if not segments:
+            segments = [clause]
 
-        # Match atomic list items first so "login, payment, delivery tracking" become separate rows
         matched_in_clause = False
-        for sub in sub_items:
-            sub_low = sub.lower()
-            matched_keys = [
-                (name, cat)
-                for name, cat, kws in REQUIREMENT_PATTERNS
-                if any(kw in sub_low for kw in kws)
-            ]
-            if not matched_keys:
-                continue
-            matched_in_clause = True
-            for name, cat in matched_keys:
-                used_canonical.add(name)
-                # Compute exact verbatim evidence quote inside source text
-                span_start, span_end = find_quote_span(text, sub)
-                evidence = text[span_start:span_end] if span_start is not None else clause
-                if span_start is None:
-                    span_start, span_end = c_start, c_end
+        for seg in segments:
+            seg_low = seg.lower()
+            clause_vague = any(vp in seg_low for vp in VAGUE_PHRASES)
+            sub_items = _split_feature_list_items(seg)
 
-                sub_vague = any(vp in sub_low for vp in VAGUE_PHRASES)
-                sub_is_conflict = (
-                    (name in ("Budget & Commercials", "Deadline & Timeline") and "urgent" in low_full)
-                    or ("unlimited" in sub_low and name == "Revisions & Change Policy")
-                    or (global_complexity_conflict and any(w in sub_low for w in ["simple", "marketplace", "multi-vendor", "like amazon"]))
+            # Propagate negation across short lists like "don't need login, payment or admin"
+            active_negation = False
+            seg_starts_negated = bool(
+                re.match(
+                    r"^(?:i\s+|we\s+|they\s+)?(?:don'?t|do\s+not|dont|won'?t|will\s+not|no\s+need|not\s+needed|not\s+required|skip|exclude|excluding|without|avoid|omit|drop|no|never)\b",
+                    seg_low,
                 )
+            )
+            if seg_starts_negated:
+                active_negation = True
 
-                if sub_is_conflict:
-                    status = "conflict"
-                    reason = "This statement conflicts with stated scope, budget, or timeline constraints."
-                    clarification = f"Resolve the scope/constraint conflict around {name} before starting."
-                elif sub_vague or clause_vague:
-                    status = "unclear"
-                    reason = "Mentioned using vague or reference-based wording without testable acceptance criteria."
-                    clarification = f"Specify exact features, boundaries, and acceptance criteria for {name}."
-                elif name == "Payment & Checkout" and not any(p in low_full for p in ["razorpay", "stripe", "paypal", "upi"]):
-                    status = "unclear"
-                    reason = "Payment is requested, but gateway provider, payment methods, and refund rules are not specified."
-                    clarification = "Which gateway (e.g., Razorpay, Stripe, UPI), currency, and test/live setup are required?"
-                elif name == "Notifications (Email / WhatsApp)" and "official" not in low_full and "twilio" not in low_full:
-                    status = "unclear"
-                    reason = "Notification channel is named, but provider/API account, triggers, and templates are not confirmed."
-                    clarification = "Who provides the email/WhatsApp API account and which events trigger messages?"
-                else:
-                    status = "confirmed"
-                    reason = "Explicitly stated in the client request."
-                    clarification = f"Confirm exact workflow details and edge cases for {name}."
+            for sub in sub_items:
+                sub_low = sub.lower()
+                matched_pairs = [
+                    (name, cat, [kw for kw in kws if _kw_matches(sub_low, kw)])
+                    for name, cat, kws in REQUIREMENT_PATTERNS
+                ]
+                matched_pairs = [(n, c, m) for n, c, m in matched_pairs if m]
+                if not matched_pairs:
+                    # Update negation context for bare transition phrases
+                    if _NEGATION_PREFIX_RE.search(sub_low) and not re.search(r"\b(?:we\s+need|i\s+need|must\s+have|want\s+to\s+build)\b", sub_low):
+                        active_negation = True
+                    elif re.search(r"\b(?:we\s+need|i\s+need|must\s+have|add|include|also\s+need)\b", sub_low):
+                        active_negation = False
+                    continue
 
-                # Upgrade/preserve strongest signal if duplicated
-                priority_rank = {"conflict": 3, "unclear": 2, "confirmed": 1, "missing": 0}
-                existing = found_map.get(name)
-                if existing is None or priority_rank[status] > priority_rank[existing.status]:
-                    found_map[name] = RequirementItem(
-                        id=existing.id if existing else f"req-{req_idx}",
-                        item=name,
-                        status=status,
-                        evidence_quote=evidence,
-                        verified_quote=True,
-                        verification_note="Verbatim match located in source text.",
-                        start_offset=span_start,
-                        end_offset=span_end,
-                        reason=reason,
-                        clarification_needed=clarification,
-                        category=cat,
+                matched_in_clause = True
+                for name, cat, hit_kws in matched_pairs:
+                    # Check negation explicitly on this sub-item OR propagated from list header
+                    is_neg = _is_negated_segment(sub_low, hit_kws) or (
+                        active_negation
+                        and not re.search(r"\b(?:we\s+need|i\s+need|must\s+have|do\s+need|please\s+include)\b", sub_low)
                     )
-                    if existing is None:
-                        req_idx += 1
+                    span_start, span_end = find_quote_span(text, sub)
+                    if is_neg:
+                        # Prefer quoting the full negated segment when shorter & clearer (e.g. "I don't need login")
+                        ev_start, ev_end = find_quote_span(text, seg)
+                        evidence = text[ev_start:ev_end] if (ev_start is not None and len(seg) <= 120) else (
+                            text[span_start:span_end] if span_start is not None else clause
+                        )
+                        if ev_start is None or len(seg) > 120:
+                            ev_start, ev_end = (span_start, span_end) if span_start is not None else (c_start, c_end)
+                        excluded_canonical.add(name)
+                        # If previously added only by accident, remove from found_map? Keep conflict if explicitly contradicted later!
+                        if name not in excluded_map:
+                            excluded_map[name] = ExcludedRequirementItem(
+                                id=f"excl-{excl_idx}",
+                                item=name,
+                                evidence_quote=evidence,
+                                verified_quote=True,
+                                start_offset=ev_start,
+                                end_offset=ev_end,
+                                reason="Client explicitly stated this feature is NOT needed / out of scope.",
+                                category=cat,
+                            )
+                            excl_idx += 1
+                        continue
+
+                    # Positive match
+                    used_canonical.add(name)
+                    evidence = text[span_start:span_end] if span_start is not None else clause
+                    if span_start is None:
+                        span_start, span_end = c_start, c_end
+
+                    sub_vague = any(vp in sub_low for vp in VAGUE_PHRASES)
+                    sub_is_conflict = (
+                        (name in ("Budget & Commercials", "Deadline & Timeline") and "urgent" in low_full)
+                        or ("unlimited" in sub_low and name == "Revisions & Change Policy")
+                        or (global_complexity_conflict and any(w in sub_low for w in ["simple", "marketplace", "multi-vendor", "like amazon"]))
+                    )
+
+                    if name in excluded_canonical:
+                        # Client BOTH excluded AND positively requested the same feature -> real contradiction!
+                        status = "conflict"
+                        reason = f"Client both excluded and requested {name} — clarify which applies."
+                        clarification = f"Resolve contradiction: is {name} in scope or excluded?"
+                    elif sub_is_conflict:
+                        status = "conflict"
+                        reason = "This statement conflicts with stated scope, budget, or timeline constraints."
+                        clarification = f"Resolve the scope/constraint conflict around {name} before starting."
+                    elif sub_vague or clause_vague:
+                        status = "unclear"
+                        reason = "Mentioned using vague or reference-based wording without testable acceptance criteria."
+                        clarification = f"Specify exact features, boundaries, and acceptance criteria for {name}."
+                    elif name == "Payment & Checkout" and not any(_kw_matches(low_full, p) for p in ["razorpay", "stripe", "paypal", "upi"]):
+                        status = "unclear"
+                        reason = "Payment is requested, but gateway provider, payment methods, and refund rules are not specified."
+                        clarification = "Which gateway (e.g., Razorpay, Stripe, UPI), currency, and test/live setup are required?"
+                    elif name == "Notifications (Email / WhatsApp)" and "official" not in low_full and "twilio" not in low_full:
+                        status = "unclear"
+                        reason = "Notification channel is named, but provider/API account, triggers, and templates are not confirmed."
+                        clarification = "Who provides the email/WhatsApp API account and which events trigger messages?"
+                    else:
+                        status = "confirmed"
+                        reason = "Explicitly stated in the client request."
+                        clarification = f"Confirm exact workflow details and edge cases for {name}."
+
+                    priority_rank = {"conflict": 3, "unclear": 2, "confirmed": 1, "missing": 0}
+                    existing = found_map.get(name)
+                    if existing is None or priority_rank[status] > priority_rank[existing.status]:
+                        found_map[name] = RequirementItem(
+                            id=existing.id if existing else f"req-{req_idx}",
+                            item=name,
+                            status=status,
+                            evidence_quote=evidence,
+                            verified_quote=True,
+                            verification_note="Verbatim match located in source text.",
+                            start_offset=span_start,
+                            end_offset=span_end,
+                            reason=reason,
+                            clarification_needed=clarification,
+                            category=cat,
+                        )
+                        if existing is None:
+                            req_idx += 1
 
         if not matched_in_clause and len(clause) >= 10:
+            clause_low_full = clause.lower()
+            # If clause is purely a generic exclusion sentence (e.g. "No extra animations"), record as excluded note
+            if _NEGATION_PREFIX_RE.match(clause_low_full) or "not needed" in clause_low_full or "don't need" in clause_low_full:
+                key = clause[:60]
+                if key not in excluded_map:
+                    excluded_map[key] = ExcludedRequirementItem(
+                        id=f"excl-{excl_idx}",
+                        item=clause[:70] + ("…" if len(clause) > 70 else ""),
+                        evidence_quote=clause,
+                        verified_quote=True,
+                        start_offset=c_start,
+                        end_offset=c_end,
+                        reason="Client explicitly marked this item as not needed / excluded.",
+                        category="functional",
+                    )
+                    excl_idx += 1
+                continue
+
             # Capture unmatched substantive clauses as unclear so nothing important is lost
             key = clause[:60]
             if key not in found_map:
@@ -393,9 +606,20 @@ def extract_requirements_and_highlights(text: str) -> List[RequirementItem]:
                 )
                 req_idx += 1
 
-    # Add missing core baseline items
+    # Flag contradiction if an item was requested positively first and excluded later
+    for name in list(used_canonical & excluded_canonical):
+        if name in found_map and found_map[name].status != "conflict":
+            found_map[name] = found_map[name].model_copy(
+                update={
+                    "status": "conflict",
+                    "reason": f"Client both requested and excluded {name} — clarify which applies.",
+                    "clarification_needed": f"Resolve contradiction: is {name} in scope or excluded?",
+                }
+            )
+
+    # Add missing core baseline items (skip items explicitly excluded by the client!)
     for base_name, base_cat in CORE_EXPECTED_ITEMS:
-        if base_name not in used_canonical:
+        if base_name not in used_canonical and base_name not in excluded_canonical:
             found_map[base_name] = RequirementItem(
                 id=f"req-{req_idx}",
                 item=base_name,
@@ -411,7 +635,13 @@ def extract_requirements_and_highlights(text: str) -> List[RequirementItem]:
             )
             req_idx += 1
 
-    return list(found_map.values())
+    return list(found_map.values()), list(excluded_map.values())
+
+
+def extract_requirements_and_highlights(text: str) -> List[RequirementItem]:
+    """Backward-compatible wrapper returning only active requirements (excluding negated items)."""
+    reqs, _ = extract_requirements_and_exclusions(text)
+    return reqs
 
 
 def build_highlights(requirements: List[RequirementItem]) -> List[SourceHighlight]:
@@ -584,13 +814,14 @@ from services.analysis_modules import (
     predict_scope_creep,
     suggest_dependencies,
 )
+from services.brief_builder import build_traceable_brief
 from services.multilingual import build_prioritized_questions, build_reply_pack
 
 
 def run_fallback_analysis(text: str, project_name: str) -> AnalysisResponse:
-    """Fallback rule-based analysis covering all 17 BriefReady features."""
+    """Fallback rule-based analysis covering all 17 BriefReady features + negation guard."""
     lang = detect_language_basic(text)
-    requirements = extract_requirements_and_highlights(text)
+    requirements, excluded_requirements = extract_requirements_and_exclusions(text)
 
     # Phase 2 modules (Features 3, 6, 7, 8, 9, 10, 11)
     budget_effort = analyze_budget_and_effort(text, requirements)
@@ -642,22 +873,24 @@ def run_fallback_analysis(text: str, project_name: str) -> AnalysisResponse:
     conflict = [r for r in requirements if r.status == "conflict"]
     missing = [r for r in requirements if r.status == "missing"]
 
-    brief_md = _build_basic_brief(project_name, requirements, questions)
-    brief_md += (
-        f"\n\n## 6. Budget & Timeline Summary\n"
-        f"- **Budget**: {budget_effort.amount}\n"
-        f"- **Advance**: {budget_effort.advance}\n"
-        f"- **Deadline**: {budget_effort.deadline}\n"
-        f"- **Language Detected**: {lang.name} ({lang.script_detected})\n"
+    mode_label = "Heuristic Fallback Mode (rule-based, no LLM key configured)"
+    brief_md = build_traceable_brief(
+        project_name=project_name,
+        source_text=text,
+        requirements=requirements,
+        questions=questions,
+        budget_effort=budget_effort,
+        language=lang,
+        integrations=integrations,
+        dependencies=dependencies,
+        contradictions=contradictions,
+        recommendations=recommendations,
+        guardrail_clauses=guardrail_clauses,
+        excluded_requirements=excluded_requirements,
+        readiness=readiness,
+        analysis_mode_label=mode_label,
+        approval_status="Draft — Human Review Required",
     )
-    if integrations:
-        stated_ints = [i.name for i in integrations if i.source == "client_stated"]
-        if stated_ints:
-            brief_md += f"- **Client-Stated Integrations**: {', '.join(stated_ints)}\n"
-    if guardrail_clauses:
-        brief_md += "\n\n## 7. Guardrail Clauses (Template — Not Legal Advice)\n" + "\n".join(
-            f"- **{c.title}**: {c.clause_text}" for c in guardrail_clauses
-        )
 
     risks: List[RiskSummaryItem] = []
     for c in contradictions:
@@ -679,7 +912,7 @@ def run_fallback_analysis(text: str, project_name: str) -> AnalysisResponse:
         project_name=project_name,
         source_text=text,
         analysis_mode="heuristic_fallback",
-        analysis_mode_label="Heuristic Fallback Mode (rule-based, no LLM key configured)",
+        analysis_mode_label=mode_label,
         human_review_required=True,
         score=readiness.score,
         readiness=readiness,
@@ -689,6 +922,7 @@ def run_fallback_analysis(text: str, project_name: str) -> AnalysisResponse:
         unclear=unclear,
         conflict=conflict,
         missing=missing,
+        excluded_requirements=excluded_requirements,
         requirements=requirements,
         highlights=highlights,
         contradictions=contradictions,
@@ -704,6 +938,7 @@ def run_fallback_analysis(text: str, project_name: str) -> AnalysisResponse:
         reply_pack=reply_pack,
         failure_scenarios=failure_scenarios,
         risks=risks,
+        approval_status="Draft — Human Review Required",
         brief=brief_md,
         brief_draft=BriefDraft(markdown=brief_md, version=1, human_review_required=True),
     )

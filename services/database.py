@@ -396,6 +396,7 @@ def init_db() -> None:
         _ensure_column(conn, "users", "is_suspended", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "users", "email_verified", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "users", "email_verified_at", "TEXT")
+        _ensure_column(conn, "client_workflows", "clarification_history_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_marketplace_tables(conn)
         _ensure_column(conn, "payment_transactions", "gateway_payment_id", "TEXT")
         _ensure_column(conn, "payment_transactions", "verified_at", "TEXT")
@@ -650,19 +651,22 @@ def update_decision(
     status: QuestionStatus,
     client_reply: str,
 ) -> Optional[ProjectDetail]:
-    """Update a decision row and recalculate the stored readiness score."""
+    """Update a decision row, append clarification history, and recalculate readiness & brief."""
     detail = get_project(project_id)
     if detail is None:
         return None
 
     now = _utc_now()
-    # Update question in memory to recompute readiness
+    from services.brief_builder import build_traceable_brief
     from services.fallback_engine import calculate_readiness
 
     updated_qs = []
+    changed_q = None
     for q in detail.analysis.questions:
         if q.id == question_id:
-            updated_qs.append(q.model_copy(update={"status": status, "client_reply": client_reply}))
+            nq = q.model_copy(update={"status": status, "client_reply": client_reply})
+            updated_qs.append(nq)
+            changed_q = nq
         else:
             updated_qs.append(q)
 
@@ -671,8 +675,44 @@ def update_decision(
         contradictions_count=len(detail.analysis.contradictions),
         questions=updated_qs,
     )
+
+    history = list(detail.analysis.clarification_history or [])
+    if changed_q is not None:
+        reply_snip = (client_reply or "").strip() or "(no reply text)"
+        history.append({
+            "at": now,
+            "actor": "Question Tracker",
+            "action": f"[{status.upper()}] {changed_q.topic}: {reply_snip[:180]}",
+        })
+
+    brief_md = build_traceable_brief(
+        project_name=detail.project_name,
+        source_text=detail.source_text,
+        requirements=detail.analysis.requirements,
+        questions=updated_qs,
+        budget_effort=detail.analysis.budget_effort,
+        language=detail.analysis.language,
+        integrations=detail.analysis.integrations,
+        dependencies=detail.analysis.dependencies,
+        contradictions=detail.analysis.contradictions,
+        recommendations=detail.analysis.recommendations,
+        guardrail_clauses=detail.analysis.guardrail_clauses,
+        excluded_requirements=detail.analysis.excluded_requirements,
+        readiness=readiness,
+        analysis_mode_label=detail.analysis.analysis_mode_label,
+        clarification_history=history,
+        approval_status=detail.analysis.approval_status or "Draft — Human Review Required",
+    )
+
     updated_analysis = detail.analysis.model_copy(
-        update={"questions": updated_qs, "readiness": readiness, "score": readiness.score}
+        update={
+            "questions": updated_qs,
+            "readiness": readiness,
+            "score": readiness.score,
+            "clarification_history": history,
+            "brief": brief_md,
+            "brief_draft": detail.analysis.brief_draft.model_copy(update={"markdown": brief_md}),
+        }
     )
 
     with _connect() as conn:
@@ -710,11 +750,37 @@ def update_recommendation_decision(
         return None
 
     now = _utc_now()
+    from services.brief_builder import build_traceable_brief
+
     updated_recs = [
         r.model_copy(update={"decision": decision}) if r.id == rec_id else r
         for r in detail.analysis.recommendations
     ]
-    updated_analysis = detail.analysis.model_copy(update={"recommendations": updated_recs})
+    brief_md = build_traceable_brief(
+        project_name=detail.project_name,
+        source_text=detail.source_text,
+        requirements=detail.analysis.requirements,
+        questions=detail.analysis.questions,
+        budget_effort=detail.analysis.budget_effort,
+        language=detail.analysis.language,
+        integrations=detail.analysis.integrations,
+        dependencies=detail.analysis.dependencies,
+        contradictions=detail.analysis.contradictions,
+        recommendations=updated_recs,
+        guardrail_clauses=detail.analysis.guardrail_clauses,
+        excluded_requirements=detail.analysis.excluded_requirements,
+        readiness=detail.analysis.readiness,
+        analysis_mode_label=detail.analysis.analysis_mode_label,
+        clarification_history=detail.analysis.clarification_history,
+        approval_status=detail.analysis.approval_status or "Draft — Human Review Required",
+    )
+    updated_analysis = detail.analysis.model_copy(
+        update={
+            "recommendations": updated_recs,
+            "brief": brief_md,
+            "brief_draft": detail.analysis.brief_draft.model_copy(update={"markdown": brief_md}),
+        }
+    )
 
     with _connect() as conn:
         conn.execute(
@@ -723,6 +789,29 @@ def update_recommendation_decision(
         )
         conn.commit()
     return get_project(project_id)
+
+
+def get_brief_version(project_id: str, version_id: int) -> Optional[BriefVersionRecord]:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT id, project_id, version_number, content, note, created_at
+            FROM brief_versions
+            WHERE project_id = ? AND id = ?
+            """,
+            (project_id, version_id),
+        ).fetchone()
+    if not row:
+        return None
+    return BriefVersionRecord(
+        id=row["id"],
+        project_id=row["project_id"],
+        version_number=row["version_number"],
+        content=row["content"],
+        note=row["note"],
+        created_at=row["created_at"],
+    )
 
 
 def save_brief_version(project_id: str, content: str, note: str) -> Optional[BriefVersionRecord]:

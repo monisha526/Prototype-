@@ -412,14 +412,17 @@ function renderAnalysis(d, briefVersions = []) {
   // Feature 5: Source Highlights
   $("sourceHighlights").innerHTML = renderSourceHighlights(d.source_text, d.highlights);
 
-  // Feature 4: Evidence-based Requirements
+  const excludedList = d.excluded_requirements || [];
+  if ($("excludedCount")) $("excludedCount").textContent = excludedList.length;
+
+  // Feature 4: Evidence-based Requirements + Explicit Exclusions
   const groups = [
     ["Confirmed", d.confirmed, "confirmed"],
     ["Conflict", d.conflict, "conflict"],
     ["Unclear", d.unclear, "unclear"],
     ["Missing", d.missing, "missing"],
   ];
-  $("requirementLists").innerHTML = groups.map(([title, items, cls]) => {
+  let reqHtml = groups.map(([title, items, cls]) => {
     if (!items.length) return "";
     return `<div class="eyebrow" style="margin:12px 0 6px">${title.toUpperCase()} (${items.length})</div>` +
       items.map((x) => `
@@ -433,7 +436,22 @@ function renderAnalysis(d, briefVersions = []) {
           <div class="item-clarify">→ ${esc(x.clarification_needed)}</div>
         </div>
       `).join("");
-  }).join("") || '<p class="muted small">No requirements found.</p>';
+  }).join("");
+
+  if (excludedList.length) {
+    reqHtml += `<div class="eyebrow" style="margin:14px 0 6px;color:#7dd3fc">EXPLICITLY EXCLUDED / OUT OF SCOPE (${excludedList.length})</div>` +
+      excludedList.map((ex) => `
+        <div class="panel-item">
+          <div class="item-top">
+            <span class="item-name">${esc(ex.item)}</span>
+            <span class="status excluded">EXCLUDED</span>
+          </div>
+          ${ex.evidence_quote ? `<div class="item-evidence" style="border-left-color:#38bdf8">“${esc(ex.evidence_quote)}”</div>` : ""}
+          <div class="item-reason">${esc(ex.reason)}</div>
+        </div>
+      `).join("");
+  }
+  $("requirementLists").innerHTML = reqHtml || '<p class="muted small">No requirements found.</p>';
 
   // Feature 3: Client Intent Decoder
   $("intentDecoder").innerHTML = `
@@ -579,11 +597,20 @@ function renderAnalysis(d, briefVersions = []) {
 
   // Feature 17: Brief Output
   $("briefOutput").value = d.brief;
+  updateBriefCharCount();
   $("briefMsg").textContent = "";
   renderBriefVersions(briefVersions);
   $("compareResults").classList.add("hidden");
   $("compareSummary").textContent = "";
 }
+
+function updateBriefCharCount() {
+  const el = $("briefCharCount");
+  if (!el) return;
+  const len = ($("briefOutput")?.value || "").length;
+  el.textContent = `${len.toLocaleString()} chars`;
+}
+$("briefOutput")?.addEventListener("input", updateBriefCharCount);
 
 function renderQuestionTracker(d) {
   $("questionTracker").innerHTML = d.questions.map((q) => `
@@ -636,6 +663,7 @@ function renderQuestionTracker(d) {
           });
           currentAnalysis = detail.analysis;
           updateReadinessUI(detail.analysis.readiness);
+          $("briefMsg").textContent = "Question updated — click '↻ Sync Latest' in the Brief tab to refresh brief text.";
         } else {
           const r = await apiFetch("/api/readiness", {
             method: "POST",
@@ -687,11 +715,12 @@ function renderRecommendations(d) {
 
       if (currentAnalysis.project_id) {
         try {
-          await apiFetch(`/api/projects/${currentAnalysis.project_id}/recommendations`, {
+          const detail = await apiFetch(`/api/projects/${currentAnalysis.project_id}/recommendations`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ rec_id: recId, decision }),
           });
+          currentAnalysis = detail.analysis;
         } catch (err) {
           console.warn("Could not persist recommendation decision:", err);
         }
@@ -700,20 +729,90 @@ function renderRecommendations(d) {
   });
 }
 
-/* ---------- Brief Actions, Versions & Scope Diff ---------- */
+/* ---------- Brief Actions, PDF Export, Versions & Scope Diff ---------- */
+
+function downloadTextFile(text, filename) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  const objUrl = URL.createObjectURL(blob);
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+}
+window.downloadTextFile = downloadTextFile;
+
+async function exportBriefPdf(projectName, markdown, approvalStatus, subtitle = "") {
+  const res = await fetch("/api/briefs/export-pdf", {
+    method: "POST",
+    credentials: "include",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      project_name: projectName || "BriefReady Project Brief",
+      markdown,
+      approval_status: approvalStatus || "Draft — Human Review Required",
+      subtitle: subtitle || "Actionable & Traceable Project Brief",
+    }),
+  });
+  if (res.status === 401) {
+    handleAuthFailure("Please sign in to export PDF briefs.", { openModal: true });
+    throw new Error("Please sign in to export PDF briefs.");
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `PDF export failed (HTTP ${res.status})`);
+  }
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const slug = (projectName || "brief").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "brief";
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = `${slug}-brief.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+}
 
 $("copyWaBtn").addEventListener("click", () => copyText($("waDraft").value, $("copyWaBtn"), "Copy WhatsApp"));
 $("copyEmailBtn").addEventListener("click", () => copyText(`Subject: ${$("emSubject").textContent}\n\n${$("emDraft").value}`, $("copyEmailBtn"), "Copy Email"));
 $("copyBriefBtn").addEventListener("click", () => copyText($("briefOutput").value, $("copyBriefBtn"), "Copy Brief"));
 
+$("syncBriefBtn")?.addEventListener("click", () => {
+  if (!currentAnalysis || !currentAnalysis.brief) return;
+  $("briefOutput").value = currentAnalysis.brief;
+  updateBriefCharCount();
+  $("briefMsg").textContent = "✓ Synced brief with latest requirements, exclusions, and clarification history.";
+});
+
 $("downloadTxtBtn").addEventListener("click", () => {
   const name = ($("projectName").value.trim() || "brief").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const blob = new Blob([$("briefOutput").value], { type: "text/plain;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `${name}-brief.txt`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  downloadTextFile($("briefOutput").value, `${name}-brief.txt`);
+});
+
+$("downloadPdfBtn")?.addEventListener("click", async () => {
+  const btn = $("downloadPdfBtn");
+  const content = $("briefOutput").value.trim();
+  if (!content) return;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Generating PDF…";
+  try {
+    await exportBriefPdf(
+      $("projectName").value.trim() || currentAnalysis?.project_name || "Project Brief",
+      content,
+      currentAnalysis?.approval_status || "Draft — Human Review Required",
+      `Readiness: ${currentAnalysis?.score ?? 0}% · BriefReady v3.0`,
+    );
+    $("briefMsg").textContent = "✓ Exported styled PDF brief.";
+  } catch (err) {
+    $("briefMsg").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
 });
 
 $("saveVersionBtn").addEventListener("click", async () => {
@@ -723,13 +822,15 @@ $("saveVersionBtn").addEventListener("click", async () => {
   }
   const content = $("briefOutput").value.trim();
   if (!content) return;
+  const note = ($("versionNoteInput")?.value || "").trim() || "Edited in BriefReady UI";
   try {
-    await apiFetch(`/api/projects/${currentAnalysis.project_id}/brief-versions`, {
+    const saved = await apiFetch(`/api/projects/${currentAnalysis.project_id}/brief-versions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, note: "Edited in BriefReady UI" }),
+      body: JSON.stringify({ content, note }),
     });
-    $("briefMsg").textContent = "✓ Saved new brief version to SQLite.";
+    if ($("versionNoteInput")) $("versionNoteInput").value = "";
+    $("briefMsg").textContent = `✓ Saved brief version v${saved.version_number} to SQLite.`;
     loadBriefVersions(currentAnalysis.project_id);
   } catch (err) {
     $("briefMsg").textContent = err.message;
@@ -753,12 +854,33 @@ function renderBriefVersions(versions) {
   $("versionHistory").innerHTML = versions.map((v) => `
     <div class="version-item">
       <div><strong>v${v.version_number}</strong> — ${esc(v.note)} <span class="muted small">(${esc(v.created_at)})</span></div>
-      <button class="btn-sm load-ver-btn" type="button" data-content="${esc(v.content)}">Load</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn-sm load-ver-btn" type="button" data-content="${esc(v.content)}">Load</button>
+        <button class="btn-sm txt-ver-btn" type="button" data-ver="${v.version_number}" data-content="${esc(v.content)}">TXT</button>
+        <button class="btn-sm pdf-ver-btn" type="button" data-pid="${esc(v.project_id)}" data-vid="${v.id}" data-ver="${v.version_number}">PDF</button>
+      </div>
     </div>
   `).join("");
   document.querySelectorAll(".load-ver-btn").forEach((b) => {
     b.addEventListener("click", () => {
       $("briefOutput").value = b.dataset.content;
+      updateBriefCharCount();
+      $("briefMsg").textContent = "Loaded selected version into editor.";
+    });
+  });
+  document.querySelectorAll(".txt-ver-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      const slug = ($("projectName").value.trim() || "brief").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      downloadTextFile(b.dataset.content, `${slug}-v${b.dataset.ver}.txt`);
+    });
+  });
+  document.querySelectorAll(".pdf-ver-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      const slug = ($("projectName").value.trim() || "brief").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      downloadAuthenticatedFile(
+        `/api/projects/${encodeURIComponent(b.dataset.pid)}/brief-versions/${encodeURIComponent(b.dataset.vid)}/export-pdf`,
+        `${slug}-v${b.dataset.ver}.pdf`,
+      );
     });
   });
 }
@@ -882,8 +1004,10 @@ let selectedAuthMode = "login"; // "login" | "register"
 function updateShareClientBar(projectId, clientEmail) {
   const bar = $("shareClientBar");
   if (!bar) return;
-  const isTeamOrGuest = !currentUser || currentUser.role === "user";
-  if (projectId && isTeamOrGuest) {
+  const isTeamOrAdmin = Boolean(
+    currentUser && (currentUser.role === "user" || currentUser.role === "freelancer" || currentUser.role === "admin")
+  );
+  if (projectId && isTeamOrAdmin) {
     bar.classList.remove("hidden");
     $("assignClientEmail").value = clientEmail || "";
     $("assignClientStatus").textContent = clientEmail

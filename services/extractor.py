@@ -243,6 +243,17 @@ def _extract_docx(content: bytes) -> str:
         ) from exc
 
     lines: List[str] = []
+    seen_hf = set()
+    for section in doc.sections:
+        for hf in (section.header, section.footer):
+            if hf is None:
+                continue
+            for paragraph in hf.paragraphs:
+                txt = (paragraph.text or "").strip()
+                if txt and txt not in seen_hf:
+                    seen_hf.add(txt)
+                    lines.append(txt)
+
     for paragraph in doc.paragraphs:
         if paragraph.text and paragraph.text.strip():
             lines.append(paragraph.text.strip())
