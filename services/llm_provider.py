@@ -38,7 +38,7 @@ load_project_env()
 
 DEFAULT_MODELS = {
     "openai": "gpt-4o-mini",
-    "gemini": "gemini-3.5-flash-lite",
+    "gemini": "gemini-3.6-flash",
     "anthropic": "claude-3-5-sonnet-latest",
 }
 
@@ -59,11 +59,15 @@ SYSTEM_PROMPT = (
     "You are BriefReady, a careful project-requirement analyst. "
     "Extract ONLY requirements grounded in the client text. Every 'evidence_quote' MUST be an exact "
     "verbatim substring copied from the client text (or null when status='missing'). "
+    "CRITICAL NEGATION RULE: If a client explicitly says they do NOT need/want a feature "
+    "(e.g., \"I don't need login\", \"no admin dashboard\", \"without payments\", \"skip video\"), "
+    "NEVER mark it as 'confirmed' or 'missing'. Place it in 'excluded_items' instead with the verbatim quote. "
     "Detect vague statements, missing requirements, and contradictions. "
     "Return strictly valid JSON matching this schema:\n"
     "{\n"
     '  "requirements": [{"item": str, "status": "confirmed"|"unclear"|"conflict"|"missing", '
     '"evidence_quote": str|null, "reason": str, "clarification_needed": str, "category": str}],\n'
+    '  "excluded_items": [{"item": str, "evidence_quote": str, "reason": str, "category": str}],\n'
     '  "intent": {"likely_goal": str, "client_references": [str], "unspecified_details": [str]},\n'
     '  "extra_questions": [str]\n'
     "}"
@@ -492,6 +496,9 @@ def extract_gemini_text(data: Dict[str, Any]) -> str:
             text_chunks.append(txt)
 
     reply = "".join(text_chunks).strip()
+    # A reply cut off at the token limit is incomplete: report it instead of parsing half a JSON object.
+    if reply and first.get("finishReason") == "MAX_TOKENS" and reply.startswith(("{", "```")):
+        raise ValueError("Gemini response was truncated (finishReason=MAX_TOKENS).")
     if reply:
         return reply
 
@@ -587,7 +594,7 @@ def call_llm_chat(
     raise ValueError(f"Unsupported LLM provider: {provider}")
 
 
-def _call_provider_http(provider: str, api_key: str, user_prompt: str, timeout_s: float = 30.0) -> str:
+def _call_provider_http(provider: str, api_key: str, user_prompt: str, timeout_s: float = 60.0) -> str:
     """Structured JSON extraction wrapper used by analyzer.py (kept backward compatible)."""
     return call_llm_chat(
         provider=provider,
@@ -595,7 +602,7 @@ def _call_provider_http(provider: str, api_key: str, user_prompt: str, timeout_s
         system_prompt=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user_prompt}],
         temperature=0.1,
-        max_tokens=2560,
+        max_tokens=8192,
         timeout_s=timeout_s,
         json_mode=True,
     )

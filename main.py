@@ -25,6 +25,7 @@ from schemas import (
     AssistantChatResponse,
     AssistantHistoryResponse,
     AuthResponse,
+    BriefPdfExportRequest,
     BriefVersionCreateRequest,
     BriefVersionRecord,
     ClientRespondRequest,
@@ -50,6 +51,7 @@ from schemas import (
     WorkflowDashboardResponse,
     WorkflowDraftSaveRequest,
     WorkflowRecord,
+    WorkflowVerifyItemRequest,
 )
 from services.ai_assistant import run_assistant_chat
 from services.analyzer import (
@@ -80,6 +82,7 @@ from services.database import (
     clear_assistant_history,
     delete_project,
     get_assistant_history,
+    get_brief_version,
     get_project,
     init_db,
     list_projects,
@@ -97,6 +100,7 @@ from services.llm_provider import (
     get_provider_status,
 )
 from services.payments import get_payment_gateway_status
+from services.pdf_export import generate_brief_pdf
 from services.rate_limit import client_ip, enforce_rate_limit
 from services.workflow import (
     WorkflowError,
@@ -109,6 +113,7 @@ from services.workflow import (
     mark_notifications_read,
     save_client_draft,
     submit_client_draft,
+    verify_workflow_item,
 )
 
 ROOT = PROJECT_ROOT
@@ -563,6 +568,55 @@ def api_update_recommendation(
     return detail
 
 
+def _safe_pdf_filename(name: str) -> str:
+    import re as _re
+    slug = _re.sub(r"[^a-zA-Z0-9]+", "-", (name or "brief").strip().lower()).strip("-")[:60]
+    return f"{slug or 'briefready-brief'}.pdf"
+
+
+@app.post("/api/briefs/export-pdf")
+def api_export_brief_pdf(
+    payload: BriefPdfExportRequest,
+    _user: UserProfile = Depends(require_authenticated_user),
+) -> Response:
+    pdf_bytes = generate_brief_pdf(
+        project_name=payload.project_name,
+        markdown_content=payload.markdown,
+        subtitle=payload.subtitle or "Actionable & Traceable Project Brief",
+        approval_status=payload.approval_status or "Draft — Human Review Required",
+    )
+    fname = _safe_pdf_filename(payload.project_name)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.get("/api/projects/{project_id}/export-pdf")
+def api_export_project_pdf(
+    project_id: str,
+    user: UserProfile = Depends(require_authenticated_user),
+) -> Response:
+    existing = get_project(project_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    _check_project_access(existing, user)
+    latest_md = existing.brief_versions[0].content if existing.brief_versions else existing.analysis.brief
+    pdf_bytes = generate_brief_pdf(
+        project_name=existing.project_name,
+        markdown_content=latest_md,
+        subtitle=f"Project Readiness: {existing.readiness_score}% · Language: {existing.language_name}",
+        approval_status=existing.analysis.approval_status or "Draft — Human Review Required",
+    )
+    fname = _safe_pdf_filename(existing.project_name)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
 @app.post("/api/projects/{project_id}/brief-versions", response_model=BriefVersionRecord)
 def api_create_brief_version(
     project_id: str,
@@ -577,6 +631,49 @@ def api_create_brief_version(
     if not ver:
         raise HTTPException(status_code=404, detail="Project not found.")
     return ver
+
+
+@app.get("/api/projects/{project_id}/brief-versions/{version_id}", response_model=BriefVersionRecord)
+def api_get_brief_version(
+    project_id: str,
+    version_id: int,
+    user: UserProfile = Depends(require_authenticated_user),
+) -> BriefVersionRecord:
+    existing = get_project(project_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    _check_project_access(existing, user)
+    ver = get_brief_version(project_id, version_id)
+    if not ver:
+        raise HTTPException(status_code=404, detail="Brief version not found.")
+    return ver
+
+
+@app.get("/api/projects/{project_id}/brief-versions/{version_id}/export-pdf")
+def api_export_brief_version_pdf(
+    project_id: str,
+    version_id: int,
+    user: UserProfile = Depends(require_authenticated_user),
+) -> Response:
+    existing = get_project(project_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    _check_project_access(existing, user)
+    ver = get_brief_version(project_id, version_id)
+    if not ver:
+        raise HTTPException(status_code=404, detail="Brief version not found.")
+    pdf_bytes = generate_brief_pdf(
+        project_name=f"{existing.project_name} (v{ver.version_number})",
+        markdown_content=ver.content,
+        subtitle=f"Saved Version v{ver.version_number} · {ver.note}",
+        approval_status=existing.analysis.approval_status or "Saved Version",
+    )
+    fname = _safe_pdf_filename(f"{existing.project_name}-v{ver.version_number}")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 # ---------- Dedicated BriefReady AI Assistant Routes (auth + rate limit) ----------
@@ -752,6 +849,77 @@ def api_workflow_delete(
         return {"deleted": deleted, "workflow_id": workflow_id}
     except WorkflowError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@app.post("/api/workflow/{workflow_id}/verify-item", response_model=WorkflowRecord)
+def api_workflow_verify_item(
+    workflow_id: str,
+    payload: WorkflowVerifyItemRequest,
+    user: UserProfile = Depends(require_authenticated_user),
+) -> WorkflowRecord:
+    try:
+        return verify_workflow_item(
+            workflow_id=workflow_id,
+            user=user,
+            item_id=payload.item_id,
+            action=payload.action,
+            note=payload.note or "",
+            question=payload.question or "",
+        )
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@app.get("/api/workflow/{workflow_id}/export-pdf")
+def api_workflow_export_pdf(
+    workflow_id: str,
+    user: UserProfile = Depends(require_authenticated_user),
+) -> Response:
+    try:
+        wf = get_workflow_by_id(workflow_id, user)
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    from services.brief_builder import build_workflow_final_brief
+
+    if wf.final_response_text.strip():
+        md_content = wf.final_response_text
+        status_lbl = "Approved — Final Brief Delivered"
+    else:
+        all_items = [*wf.confirmed_items, *wf.unconfirmed_items, *wf.excluded_items]
+        status_lbl = f"In Progress ({wf.status.replace('_', ' ').title()})"
+        md_content = build_workflow_final_brief(
+            project_name=wf.project_name,
+            client_name=wf.client_name,
+            client_email=wf.client_email,
+            freelancer_email=wf.freelancer_email or "",
+            details_text=wf.details_text,
+            budget_hint=wf.budget_hint,
+            timeline_hint=wf.timeline_hint,
+            items=all_items,
+            clarification_history=wf.clarification_history,
+            history_log=wf.history_log,
+            freelancer_opinion=wf.freelancer_opinion,
+            client_extra_notes=wf.client_extra_notes,
+            closing_note="",
+            readiness_score=wf.readiness_score,
+            round_number=wf.round_number,
+            approved_by="Pending approval",
+            approved_at="Pending",
+            status_label=status_lbl,
+        )
+    pdf_bytes = generate_brief_pdf(
+        project_name=wf.project_name,
+        markdown_content=md_content,
+        subtitle=f"Client: {wf.client_name} · Clarity: {wf.readiness_score}% · Rounds: {wf.round_number}",
+        approval_status=status_lbl,
+    )
+    fname = _safe_pdf_filename(f"{wf.project_name}-workflow-brief")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @app.post("/api/workflow/notifications/read")

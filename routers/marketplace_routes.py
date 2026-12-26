@@ -20,7 +20,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 
-from schemas import RazorpayVerifyRequest, UserProfile
+from schemas import RazorpayAttemptStatusRequest, RazorpayVerifyRequest, UserProfile
 from services.ai_assistant import draft_marketplace_message, generate_followup_questions
 from services.auth import (
     SESSION_COOKIE_NAME,
@@ -62,7 +62,9 @@ from services.payments import (
     handle_razorpay_webhook,
     initiate_sandbox_payment,
     list_milestones,
+    list_transactions_for_project,
     list_transactions_for_user,
+    record_razorpay_attempt_status,
     review_milestone,
     submit_milestone_deliverable,
     verify_razorpay_checkout_payment,
@@ -342,6 +344,7 @@ def api_get_mp_project(
             )
         )
         proj["milestones"] = list_milestones(project_id, viewer=user) if is_participant else []
+        proj["transactions"] = list_transactions_for_project(project_id, user) if is_participant else []
         return proj
     except MarketplaceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
@@ -522,6 +525,23 @@ def api_verify_razorpay_payment(
             razorpay_order_id=payload.razorpay_order_id,
             razorpay_payment_id=payload.razorpay_payment_id,
             razorpay_signature=payload.razorpay_signature,
+        )
+    except MarketplaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@router.post("/api/payments/razorpay/attempt-status")
+def api_razorpay_attempt_status(
+    payload: RazorpayAttemptStatusRequest,
+    user: UserProfile = Depends(_require_user),
+) -> Dict[str, Any]:
+    try:
+        return record_razorpay_attempt_status(
+            user=user,
+            tx_id=payload.tx_id,
+            outcome=payload.outcome,
+            razorpay_order_id=payload.razorpay_order_id,
+            reason=payload.reason,
         )
     except MarketplaceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

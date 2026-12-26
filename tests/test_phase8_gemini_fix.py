@@ -58,7 +58,7 @@ def _mock_httpx_client(monkeypatch: pytest.MonkeyPatch, handler):
 
 def test_env_sanitization_default_model_and_key_priority(monkeypatch):
     _clear_llm_env(monkeypatch)
-    assert llm_provider.get_configured_model("gemini") == "gemini-3.5-flash-lite"
+    assert llm_provider.get_configured_model("gemini") == "gemini-3.6-flash"
 
     monkeypatch.setenv("LLM_PROVIDER", ' "gemini" ')
     monkeypatch.setenv("GEMINI_API_KEY", '  "AQ.TestFakeKey1234567890"  ')
