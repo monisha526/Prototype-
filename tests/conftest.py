@@ -5,8 +5,24 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+import services.env_loader as env_loader
+import services.llm_provider as llm_provider
 from services.database import init_db
 from services.rate_limit import rate_limiter
+
+_ISOLATED_ENV_VARS = (
+    "LLM_PROVIDER",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GEMINI_MODEL",
+    "GEMINI_API_VERSION",
+    "OPENAI_API_KEY",
+    "OPENAI_MODEL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
+    "BRIEFREADY_API_TOKEN",
+    "BRIEFREADY_DEMO_MODE",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -15,6 +31,20 @@ def _reset_rate_limits():
     rate_limiter.reset()
     yield
     rate_limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runtime_env(tmp_path, monkeypatch):
+    """Prevent a developer's real .env file or shell API keys from contaminating tests."""
+    for var in _ISOLATED_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    isolated_env_file = tmp_path / ".env.__test_isolated__"
+    isolated_env_txt = tmp_path / ".env.txt.__test_isolated__"
+    monkeypatch.setattr(env_loader, "ENV_FILE", isolated_env_file)
+    monkeypatch.setattr(env_loader, "ENV_TXT_FILE", isolated_env_txt)
+    if hasattr(llm_provider, "ENV_FILE"):
+        monkeypatch.setattr(llm_provider, "ENV_FILE", isolated_env_file)
+    yield
 
 
 @pytest.fixture()

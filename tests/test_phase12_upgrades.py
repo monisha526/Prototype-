@@ -381,3 +381,99 @@ def test_frontend_role_fixes_static_check():
     assert 'user.role === "admin"' in wf_js
     assert 'currentUser.role === "freelancer"' in app_js
     assert 'downloadPdfBtn' in app_js
+
+
+def test_llm_non_canonical_names_still_trigger_guardrails_priorities_intent_and_dedup(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key-noncanonical")
+
+    src = (
+        "Need an e-commerce website like Amazon with product listing and Razorpay payment. "
+        "I don't need login. Budget is ₹15,000 within 10 days."
+    )
+
+    def _mock_llm(_provider, _key, _prompt):
+        return json.dumps({
+            "requirements": [
+                {
+                    "item": "User Login",
+                    "status": "confirmed",
+                    "evidence_quote": "login",
+                    "reason": "Wrongly confirmed by LLM.",
+                    "clarification_needed": "Confirm auth method.",
+                    "category": "functional",
+                },
+                {
+                    "item": "Razorpay Checkout",
+                    "status": "confirmed",
+                    "evidence_quote": "Razorpay payment",
+                    "reason": "Explicitly requested.",
+                    "clarification_needed": "Confirm webhooks.",
+                    "category": "functional",
+                },
+                {
+                    "item": "Revisions Policy",
+                    "status": "missing",
+                    "evidence_quote": None,
+                    "reason": "Not stated in brief.",
+                    "clarification_needed": "How many revision rounds are included?",
+                    "category": "governance",
+                },
+                {
+                    "item": "Hosting Setup",
+                    "status": "missing",
+                    "evidence_quote": None,
+                    "reason": "Not stated in brief.",
+                    "clarification_needed": "Who owns hosting and domain?",
+                    "category": "operations",
+                },
+            ],
+            "intent": {
+                "likely_goal": "Launch an online store.",
+                "client_references": ["Amazon"],
+                "unspecified_details": ["Shipping carrier details missing."],
+            },
+            "extra_questions": [],
+        })
+
+    res = analyze_brief(src, "Non-Canonical LLM Test", llm_transport_fn=_mock_llm)
+    assert res.analysis_mode == "llm:gemini"
+
+    # Bug A: guardrails, scope-creep risks, expectations, failure scenarios, and high-priority Qs work
+    guardrail_titles = {g.title for g in res.guardrail_clauses}
+    assert "Revision & Change-Request Limit" in guardrail_titles
+    assert "Third-Party Costs & Ownership" in guardrail_titles
+
+    sc_titles = {s.title for s in res.scope_creep_risks}
+    assert "Unbounded revision cycles" in sc_titles
+    assert "Hidden DevOps & post-launch support drift" in sc_titles
+
+    resp_exp = next(e for e in res.expectations if e.dimension == "responsibilities")
+    assert "unspecified" in resp_exp.current_state.lower()
+
+    assert any("feedback loop" in fs.title.lower() for fs in res.failure_scenarios)
+    assert any(q.topic == "Revisions Policy" and q.priority == "high" for q in res.questions)
+
+    # Bug B: deterministic "like amazon" reference and gap expansion preserved & merged with LLM intent
+    assert "like amazon" in res.intent.client_references
+    assert "Amazon" not in res.intent.client_references
+    assert any("amazon" in u.lower() and "multi-vendor" in u.lower() for u in res.intent.unspecified_details)
+    assert "Shipping carrier details missing." in res.intent.unspecified_details
+
+    # Bug C: login exclusion is NOT duplicated as both canonical and LLM label
+    login_excls = [e for e in res.excluded_requirements if "login" in e.item.lower()]
+    assert len(login_excls) == 1
+    assert all("login" not in r.item.lower() for r in res.confirmed)
+
+
+def test_env_isolation_blocks_project_root_dotenv_leak(monkeypatch):
+    from services import env_loader, llm_provider
+
+    # Confirm conftest redirected ENV_FILE away from PROJECT_ROOT/.env
+    assert env_loader.ENV_FILE != (env_loader.PROJECT_ROOT / ".env")
+    ver_none = llm_provider.verify_llm_connection()
+    assert ver_none["error_reason"] == "NO_API_KEY_CONFIGURED"
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    ver_miss = llm_provider.verify_llm_connection()
+    assert ver_miss["error_reason"] == "MISSING_API_KEY"

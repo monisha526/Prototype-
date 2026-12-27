@@ -579,6 +579,16 @@ def analyze_tone_meter(text: str) -> ToneMeter:
 
 # ---------- Feature 8: Scope Creep Predictor ----------
 
+def _is_revisions_item(item_name: str) -> bool:
+    low = (item_name or "").lower()
+    return any(kw in low for kw in ("revision", "change policy", "change request", "iteration"))
+
+
+def _is_hosting_item(item_name: str) -> bool:
+    low = (item_name or "").lower()
+    return any(kw in low for kw in ("hosting", "domain", "deploy", "launch", "server", "cloud"))
+
+
 def predict_scope_creep(
     requirements: List[RequirementItem],
     contradictions: List[ContradictionItem],
@@ -588,7 +598,7 @@ def predict_scope_creep(
     risks: List[ScopeCreepRisk] = []
     idx = 1
 
-    if any(r.item == "Revisions & Change Policy" and r.status in ("missing", "conflict", "unclear") for r in requirements):
+    if any(_is_revisions_item(r.item) and r.status in ("missing", "conflict", "unclear") for r in requirements):
         risks.append(
             ScopeCreepRisk(
                 id=f"scr-{idx}",
@@ -615,7 +625,7 @@ def predict_scope_creep(
         )
         idx += 1
 
-    if any(r.item == "Hosting, Domain & Launch" and r.status == "missing" for r in requirements):
+    if any(_is_hosting_item(r.item) and r.status == "missing" for r in requirements):
         risks.append(
             ScopeCreepRisk(
                 id=f"scr-{idx}",
@@ -678,7 +688,7 @@ def generate_guardrail_clauses(
     )
     idx += 1
 
-    if any(r.item == "Revisions & Change Policy" and r.status != "confirmed" for r in requirements):
+    if any(_is_revisions_item(r.item) and r.status != "confirmed" for r in requirements):
         clauses.append(
             GuardrailClause(
                 id=f"gc-{idx}",
@@ -700,7 +710,7 @@ def generate_guardrail_clauses(
         )
         idx += 1
 
-    if any(r.item == "Hosting, Domain & Launch" and r.status != "confirmed" for r in requirements):
+    if any(_is_hosting_item(r.item) and r.status != "confirmed" for r in requirements):
         clauses.append(
             GuardrailClause(
                 id=f"gc-{idx}",
@@ -782,7 +792,7 @@ def build_expectation_simulator(
     """Feature 13: Simulate alignment across outputs, deliverables, responsibilities, deadlines, payment."""
     confirmed_names = [r.item for r in requirements if r.status == "confirmed"]
     unclear_names = [r.item for r in requirements if r.status in ("unclear", "conflict")]
-    missing_hosting = any(r.item == "Hosting, Domain & Launch" and r.status == "missing" for r in requirements)
+    missing_hosting = any(_is_hosting_item(r.item) and r.status == "missing" for r in requirements)
     client_ints = [i.name for i in integrations if i.source == "client_stated"]
 
     return [
@@ -865,7 +875,7 @@ def generate_failure_scenarios(
         )
         idx += 1
 
-    if any(r.item == "Revisions & Change Policy" and r.status != "confirmed" for r in requirements):
+    if any(_is_revisions_item(r.item) and r.status != "confirmed" for r in requirements):
         scenarios.append(
             FailureScenario(
                 id=f"fs-{idx}",

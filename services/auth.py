@@ -206,7 +206,7 @@ def list_demo_accounts_public() -> List[Dict[str, str]]:
     return [
         {"label": label, "email": email, "password": raw_pw, "role": role}
         for _uid, email, _full_name, role, raw_pw, label in DEMO_ACCOUNT_DEFS
-        if email != "karthik@briefready.demo"
+       if role != "admin" and email != "karthik@briefready.demo"
     ]
 
 

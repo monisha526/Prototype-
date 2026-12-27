@@ -1359,7 +1359,8 @@ async function handleEmailActionTokensOnLoad() {
   }
 }
 
-initApp().then(() => handleEmailActionTokensOnLoad()).then(() => restoreSessionOnLoad());
+initApp();
+handleEmailActionTokensOnLoad().then(() => restoreSessionOnLoad());
 
 
 

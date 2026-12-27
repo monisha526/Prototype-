@@ -168,6 +168,66 @@ def recalculate_readiness(
     return calculate_readiness(requirements, contradictions_count, questions)
 
 
+def _merge_unique_strings(base_items: List[str], extra_items: List[str]) -> List[str]:
+    """Preserve deterministic baseline entries and append unique new entries case-insensitively."""
+    merged: List[str] = []
+    seen = set()
+    for raw in (*base_items, *extra_items):
+        clean = (raw or "").strip()
+        if not clean:
+            continue
+        norm = re.sub(r"\s+", " ", clean.lower())
+        if norm in seen:
+            continue
+        # Avoid adding bare "amazon" if "like amazon" is already recorded
+        if any(norm == s or (len(norm) >= 4 and f"like {norm}" == s) for s in seen):
+            continue
+        seen.add(norm)
+        merged.append(clean)
+    return merged
+
+
+def _exclusion_tokens(label: str) -> set[str]:
+    stop = {"and", "the", "for", "with", "from", "user", "client", "system", "module", "feature", "page", "app"}
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]{3,}", (label or "").lower())
+        if tok not in stop
+    }
+
+
+def _is_duplicate_exclusion(
+    existing: List[ExcludedRequirementItem],
+    item: str,
+    evidence_quote: str,
+    start_offset: Optional[int],
+    end_offset: Optional[int],
+) -> bool:
+    """Return True if an exclusion duplicates an existing one by name, quote span, or key tokens."""
+    item_low = (item or "").strip().lower()
+    item_tokens = _exclusion_tokens(item)
+    quote_low = re.sub(r"\s+", " ", (evidence_quote or "").strip().lower())
+
+    for ex in existing:
+        if ex.item.strip().lower() == item_low:
+            return True
+        ex_tokens = _exclusion_tokens(ex.item)
+        # Same concept (e.g., "User Login" vs "Login & Authentication", "Admin Panel" vs "Admin Dashboard")
+        if item_tokens and ex_tokens and (item_tokens & ex_tokens):
+            ex_quote_low = re.sub(r"\s+", " ", (ex.evidence_quote or "").strip().lower())
+            spans_overlap = (
+                start_offset is not None
+                and end_offset is not None
+                and ex.start_offset is not None
+                and ex.end_offset is not None
+                and max(start_offset, ex.start_offset) < min(end_offset, ex.end_offset)
+            )
+            quotes_related = bool(quote_low and ex_quote_low and (quote_low in ex_quote_low or ex_quote_low in quote_low))
+            if spans_overlap or quotes_related or item_tokens <= ex_tokens or ex_tokens <= item_tokens:
+                return True
+    return False
+
+
 def _apply_negation_guard(
     source_text: str,
     requirements: List[RequirementItem],
@@ -176,7 +236,6 @@ def _apply_negation_guard(
     """Never allow a negated/excluded client statement (e.g. 'I don't need login') to stay confirmed."""
     kept: List[RequirementItem] = []
     excluded: List[ExcludedRequirementItem] = list(existing_excluded)
-    excl_keys = {e.item.lower() for e in excluded}
     excl_idx = len(excluded) + 1
 
     for req in requirements:
@@ -218,7 +277,7 @@ def _apply_negation_guard(
                     is_neg = True
 
         if is_neg:
-            if req.item.lower() not in excl_keys:
+            if not _is_duplicate_exclusion(excluded, req.item, ev_quote or req.item, req.start_offset, req.end_offset):
                 excluded.append(
                     ExcludedRequirementItem(
                         id=f"excl-{excl_idx}",
@@ -231,7 +290,6 @@ def _apply_negation_guard(
                         category=req.category,
                     )
                 )
-                excl_keys.add(req.item.lower())
                 excl_idx += 1
             continue
         kept.append(req)
@@ -321,20 +379,22 @@ def analyze_brief(
         candidate_reqs = llm_reqs
         extra_questions = list(llm_out.extra_questions or [])
 
-        # Merge LLM-detected exclusions with verbatim verification
-        excl_keys = {e.item.lower() for e in candidate_excluded}
+        # Merge LLM-detected exclusions with verbatim verification & overlap deduplication
         next_excl = len(candidate_excluded) + 1
         for raw_ex in (llm_out.excluded_items or []):
             ex_item = str(raw_ex.get("item") or "").strip()
             ex_quote = str(raw_ex.get("evidence_quote") or "").strip()
-            if not ex_item or ex_item.lower() in excl_keys:
+            if not ex_item:
                 continue
             start, end = _locate_quote_in_source(cleaned_text, ex_quote)
+            resolved_quote = cleaned_text[start:end] if (start is not None and end is not None) else ex_quote
+            if _is_duplicate_exclusion(candidate_excluded, ex_item, resolved_quote, start, end):
+                continue
             candidate_excluded.append(
                 ExcludedRequirementItem(
                     id=f"excl-llm-{next_excl}",
                     item=ex_item,
-                    evidence_quote=cleaned_text[start:end] if (start is not None and end is not None) else ex_quote,
+                    evidence_quote=resolved_quote,
                     verified_quote=(start is not None),
                     start_offset=start,
                     end_offset=end,
@@ -342,15 +402,16 @@ def analyze_brief(
                     category=str(raw_ex.get("category") or "functional").strip(),
                 )
             )
-            excl_keys.add(ex_item.lower())
             next_excl += 1
 
         if llm_out.intent:
+            merged_refs = _merge_unique_strings(intent.client_references, llm_out.intent.client_references)
+            merged_unspecified = _merge_unique_strings(intent.unspecified_details, llm_out.intent.unspecified_details)
             intent = intent.model_copy(
                 update={
                     "likely_goal": llm_out.intent.likely_goal or intent.likely_goal,
-                    "client_references": llm_out.intent.client_references or intent.client_references,
-                    "unspecified_details": llm_out.intent.unspecified_details or intent.unspecified_details,
+                    "client_references": merged_refs,
+                    "unspecified_details": merged_unspecified,
                 }
             )
 

@@ -175,14 +175,18 @@ def build_prioritized_questions(
             continue
         seen_topics.add(key)
 
-        if req.status == "conflict" or req.item in (
-            "Budget & Commercials",
-            "Deadline & Timeline",
-            "Payment & Checkout",
-            "Revisions & Change Policy",
-        ):
+        item_low = req.item.lower()
+        is_high_topic = any(
+            kw in item_low
+            for kw in (
+                "budget", "commercial", "price", "pricing", "cost", "advance", "milestone", "payment",
+                "deadline", "timeline", "schedule", "launch", "delivery date",
+                "revision", "change policy", "change request", "iteration",
+            )
+        )
+        if req.status == "conflict" or is_high_topic:
             prio = "high"
-        elif req.status == "missing" or req.category in ("governance", "integration"):
+        elif req.status == "missing" or req.category in ("governance", "integration", "commercial"):
             prio = "medium"
         else:
             prio = "low"
