@@ -36,12 +36,14 @@ DEMO_ACCOUNT_DEFS = (
     ("usr_demo_team", "user@briefready.demo", "Demo Developer", "user", "User@1234", "User / Team"),
     ("usr_demo_free", "freelancer@briefready.demo", "Priya Nair", "freelancer", "Free@1234", "Freelancer"),
     ("usr_demo_client", "client@briefready.demo", "Demo Client", "client", "Client@1234", "Client"),
+    ("usr_demo_owner", "owner@briefready.demo", "Demo Project Owner", "project_owner", "Owner@1234", "Project Owner"),
 )
 
 PUBLIC_DEMO_ACCOUNT_EMAILS = (
     "user@briefready.demo",
     "freelancer@briefready.demo",
     "client@briefready.demo",
+    "owner@briefready.demo",
 )
 
 
@@ -286,8 +288,12 @@ def is_freelancer_like(role: Optional[str]) -> bool:
     return role in ("user", "freelancer")
 
 
+def is_client_like(role: Optional[str]) -> bool:
+    return role in ("client", "project_owner")
+
+
 def register_user(full_name: str, email: str, password: str, role: UserRole) -> AuthResponse:
-    """Create a new individual User/Freelancer or Client account and return an active session."""
+    """Create a new individual User/Team, Freelancer, Client, or Project Owner account and return an active session."""
     from services.database import init_db
 
     init_db()
@@ -299,8 +305,10 @@ def register_user(full_name: str, email: str, password: str, role: UserRole) -> 
         raise AuthError(400, "Please enter a valid email address.")
     if len(password or "") < 8:
         raise AuthError(400, "Password must be at least 8 characters long.")
-    if role not in ("user", "freelancer", "client"):
-        raise AuthError(400, "Self-registration is allowed for 'client', 'freelancer', or 'user' roles only.")
+    if role == "admin":
+        raise AuthError(403, "Admin accounts cannot be created through public registration.")
+    if role not in ("user", "freelancer", "client", "project_owner"):
+        raise AuthError(400, "Self-registration is allowed for 'user', 'freelancer', 'client', or 'project_owner' roles only.")
 
     user_id = f"usr_{uuid.uuid4().hex[:12]}"
     now = _utc_now()
@@ -336,7 +344,7 @@ def authenticate_user(
     password: str,
     expected_role: Optional[UserRole] = None,
 ) -> AuthResponse:
-    """Authenticate an individual account, upgrade legacy PBKDF2 hashes, and issue a session token."""
+    """Authenticate an individual account with strict role matching, upgrade legacy PBKDF2 hashes, and issue a session token."""
     from services.database import init_db
 
     init_db()
@@ -355,23 +363,19 @@ def authenticate_user(
             raise AuthError(401, "Invalid email or password.")
         if row["is_suspended"]:
             raise AuthError(403, "This account has been suspended by an administrator.")
-        if expected_role:
-            same_group = (
-                row["role"] == expected_role
-                or (expected_role == "freelancer" and row["role"] == "user")
-                or (expected_role == "user" and row["role"] == "freelancer")
+        if expected_role and row["role"] != expected_role:
+            tab_map = {
+                "user": "User / Team Login",
+                "freelancer": "Freelancer Login",
+                "client": "Client Login",
+                "project_owner": "Project Owner Login",
+                "admin": "Admin / Moderation Login",
+            }
+            actual_label = tab_map.get(row["role"], row["role"])
+            raise AuthError(
+                403,
+                f"Role mismatch: this account is registered as '{row['role']}'. Please use the {actual_label} portal.",
             )
-            if not same_group:
-                tab_map = {
-                    "client": "Client Login",
-                    "admin": "Admin Login",
-                    "freelancer": "Freelancer / User Login",
-                    "user": "User Login",
-                }
-                raise AuthError(
-                    403,
-                    f"This account is registered as '{row['role']}'. Please switch to the {tab_map.get(row['role'], row['role'])} tab.",
-                )
         # Transparently upgrade legacy 120k hashes to 600k iterations on login
         if password_needs_rehash(row["password_hash"]):
             conn.execute(

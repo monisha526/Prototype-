@@ -135,14 +135,54 @@ function fallbackCopy(text, cb) {
 
 /* ---------- Navigation & Tabs ---------- */
 
+function dashboardForRole(role) {
+  if (role === "user") return "team_dash";
+  if (role === "freelancer") return "freelancer_dash";
+  if (role === "client") return "client_dash";
+  if (role === "project_owner") return "owner_dash";
+  if (role === "admin") return "admin_dash";
+  return "marketplace";
+}
+window.dashboardForRole = dashboardForRole;
+
 function showView(view) {
+  const roleGuards = {
+    team_dash: "user",
+    freelancer_dash: "freelancer",
+    client_dash: "client",
+    owner_dash: "project_owner",
+    admin_dash: "admin",
+  };
+  const requiredRole = roleGuards[view];
+  if (requiredRole) {
+    if (!currentUser || currentUser.role !== requiredRole) {
+      const msg = window.BriefReadyI18n?.t("auth.err.roleDenied", "You do not have permission to open this dashboard.")
+        || "You do not have permission to open this dashboard.";
+      if (requiredRole === "admin") {
+        openAdminLoginModal();
+        if ($("adminAuthError")) $("adminAuthError").textContent = currentUser ? msg : "Administrator sign-in required.";
+      } else {
+        openLoginModal(requiredRole);
+        if ($("authError")) $("authError").textContent = currentUser ? msg : "Please sign in with the matching account role.";
+      }
+      return false;
+    }
+  }
+  if ((view === "history" || view === "workflow" || view === "messages") && !currentUser) {
+    openLoginModal("user");
+    if ($("authError")) $("authError").textContent = "Please sign in to access this workspace.";
+    return false;
+  }
+
   const views = {
     analyze: ["viewAnalyze", "navAnalyze"],
     workflow: ["viewWorkflow", "navWorkflow"],
     history: ["viewHistory", "navHistory"],
     marketplace: ["viewMarketplace", "navMarketplace"],
-    client_dash: ["viewClientDash", "navClientDash"],
+    team_dash: ["viewTeamDash", "navTeamDash"],
     freelancer_dash: ["viewFreelancerDash", "navFreelancerDash"],
+    client_dash: ["viewClientDash", "navClientDash"],
+    owner_dash: ["viewOwnerDash", "navOwnerDash"],
     messages: ["viewMessages", "navMessages"],
     admin_dash: ["viewAdminDash", "navAdminDash"],
   };
@@ -153,10 +193,13 @@ function showView(view) {
   if (view === "history") loadProjectHistory();
   if (view === "workflow") window.BriefReadyWorkflow?.load();
   if (view === "marketplace") window.BriefReadyMarketplace?.loadMarketplace();
-  if (view === "client_dash") window.BriefReadyMarketplace?.loadClientDashboard();
+  if (view === "team_dash") window.BriefReadyMarketplace?.loadTeamDashboard();
   if (view === "freelancer_dash") window.BriefReadyMarketplace?.loadFreelancerDashboard();
+  if (view === "client_dash") window.BriefReadyMarketplace?.loadClientDashboard();
+  if (view === "owner_dash") window.BriefReadyMarketplace?.loadOwnerDashboard();
   if (view === "messages") window.BriefReadyMarketplace?.loadConversations();
   if (view === "admin_dash") window.BriefReadyMarketplace?.loadAdminDashboard();
+  return true;
 }
 
 function activateTab(tabId) {
@@ -168,8 +211,10 @@ $("navAnalyze").addEventListener("click", () => showView("analyze"));
 $("navWorkflow")?.addEventListener("click", () => showView("workflow"));
 $("navHistory").addEventListener("click", () => showView("history"));
 $("navMarketplace")?.addEventListener("click", () => showView("marketplace"));
-$("navClientDash")?.addEventListener("click", () => showView("client_dash"));
+$("navTeamDash")?.addEventListener("click", () => showView("team_dash"));
 $("navFreelancerDash")?.addEventListener("click", () => showView("freelancer_dash"));
+$("navClientDash")?.addEventListener("click", () => showView("client_dash"));
+$("navOwnerDash")?.addEventListener("click", () => showView("owner_dash"));
 $("navMessages")?.addEventListener("click", () => showView("messages"));
 $("navAdminDash")?.addEventListener("click", () => showView("admin_dash"));
 $("refreshHistoryBtn").addEventListener("click", loadProjectHistory);
@@ -296,12 +341,12 @@ async function loadDemoAccountsIfEnabled(isDemo) {
       btn.addEventListener("click", () => {
         const d = demos[Number(btn.dataset.demoIdx)];
         if (!d) return;
-        selectedAuthRole = d.role === "user" ? "freelancer" : d.role;
+        selectedAuthRole = d.role;
         selectedAuthMode = "login";
         syncLoginModalText();
         $("authEmail").value = d.email;
         $("authPassword").value = d.password;
-        $("authError").textContent = "";
+        clearAuthErrors();
         btn.textContent = "✓ Filled";
         setTimeout(() => { btn.textContent = "Autofill"; }, 1200);
         $("authSubmitBtn")?.focus();
@@ -1052,8 +1097,41 @@ async function loadProjectHistory() {
 
 /* ---------- Individual User & Client Auth + Role Portal UI ---------- */
 
-let selectedAuthRole = "user"; // "user" | "client"
+let selectedAuthRole = "user"; // "user" | "freelancer" | "client" | "project_owner"
 let selectedAuthMode = "login"; // "login" | "register"
+
+function _t(key, fallback) {
+  return window.BriefReadyI18n?.t(key, fallback) || fallback;
+}
+
+function clearAuthErrors() {
+  if ($("authError")) $("authError").textContent = "";
+  ["authNameErr", "authEmailErr", "authPwdErr"].forEach((id) => {
+    if ($(id)) $(id).textContent = "";
+  });
+  ["authFullName", "authEmail", "authPassword"].forEach((id) => {
+    $(id)?.removeAttribute("aria-invalid");
+  });
+}
+
+function setFieldError(inputId, errId, msg) {
+  const inp = $(inputId);
+  const err = $(errId);
+  if (inp) inp.setAttribute("aria-invalid", "true");
+  if (err) err.textContent = msg;
+}
+
+function setBtnLoading(btn, loading, loadingText, idleHtml) {
+  if (!btn) return;
+  btn.disabled = Boolean(loading);
+  btn.classList.toggle("btn-loading", Boolean(loading));
+  if (loading && loadingText) btn.textContent = loadingText;
+  else if (!loading && idleHtml !== undefined) btn.innerHTML = idleHtml;
+}
+
+function _validEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
+}
 
 function updateShareClientBar(projectId, clientEmail) {
   const bar = $("shareClientBar");
@@ -1081,14 +1159,19 @@ function getInitials(name) {
 function applyUserRoleUI(user) {
   currentUser = user || null;
   const role = user ? user.role : null;
+  const isUser = role === "user";
+  const isFreelancer = role === "freelancer";
   const isClient = role === "client";
+  const isOwner = role === "project_owner";
   const isAdmin = role === "admin";
-  const isFree = role === "freelancer" || role === "user";
+  const isClientLike = isClient || isOwner;
 
-  document.body.classList.toggle("role-is-client", isClient);
-  $("clientPortalBanner")?.classList.toggle("hidden", !isClient);
+  document.body.classList.toggle("role-is-client", isClientLike);
+  $("clientPortalBanner")?.classList.toggle("hidden", !isClientLike);
+  $("navTeamDash")?.classList.toggle("hidden", !isUser);
+  $("navFreelancerDash")?.classList.toggle("hidden", !isFreelancer);
   $("navClientDash")?.classList.toggle("hidden", !isClient);
-  $("navFreelancerDash")?.classList.toggle("hidden", !isFree);
+  $("navOwnerDash")?.classList.toggle("hidden", !isOwner);
   $("navAdminDash")?.classList.toggle("hidden", !isAdmin);
 
   if ($("accAvatar")) $("accAvatar").textContent = user ? getInitials(user.full_name) : "GU";
@@ -1103,11 +1186,17 @@ function applyUserRoleUI(user) {
     } else if (isClient) {
       roleBadge.textContent = "CLIENT";
       roleBadge.className = "role-pill role-client";
+    } else if (isOwner) {
+      roleBadge.textContent = "PROJECT OWNER";
+      roleBadge.className = "role-pill role-client";
     } else if (isAdmin) {
       roleBadge.textContent = "ADMIN";
       roleBadge.className = "role-pill role-user";
+    } else if (isFreelancer) {
+      roleBadge.textContent = "FREELANCER";
+      roleBadge.className = "role-pill role-user";
     } else {
-      roleBadge.textContent = role === "freelancer" ? "FREELANCER" : "USER / TEAM";
+      roleBadge.textContent = "USER / TEAM";
       roleBadge.className = "role-pill role-user";
     }
   }
@@ -1115,30 +1204,32 @@ function applyUserRoleUI(user) {
   $("openLoginBtn")?.classList.toggle("hidden", Boolean(user));
   $("logoutBtn")?.classList.toggle("hidden", !user);
 
-  if ($("navAnalyzeLabel")) $("navAnalyzeLabel").textContent = isClient ? "Submit / Review Brief" : "New Analysis";
-  if ($("navHistoryLabel")) $("navHistoryLabel").textContent = isClient ? "Shared Projects" : "Project History";
+  if ($("navAnalyzeLabel")) $("navAnalyzeLabel").textContent = isClientLike ? "Submit / Review Brief" : "New Analysis";
+  if ($("navHistoryLabel")) $("navHistoryLabel").textContent = isClientLike ? "Shared Projects" : "Project History";
   if ($("historyTitle")) {
-    $("historyTitle").innerHTML = isClient
+    $("historyTitle").innerHTML = isClientLike
       ? 'Shared <span class="gradient">Projects.</span>'
       : 'Project <span class="gradient">History.</span>';
   }
   if ($("historySub")) {
-    $("historySub").textContent = isClient
-      ? "Projects shared with your client account (and briefs you created). Open any project to answer questions or review scope."
+    $("historySub").textContent = isClientLike
+      ? "Projects shared with your account (and briefs you created). Open any project to answer questions or review scope."
       : "Stored with parameterised SQL and cascade deletes across requirements, decisions, and brief versions.";
   }
   if ($("workspaceEyebrow")) {
-    $("workspaceEyebrow").textContent = isClient
-      ? "CLIENT PORTAL / SHARED CLARITY"
-      : "WORKSPACE / 17-FEATURE INTELLIGENCE";
+    $("workspaceEyebrow").textContent = isOwner
+      ? "PROJECT OWNER PORTAL / SCOPE CLARITY"
+      : isClient
+        ? "CLIENT PORTAL / SHARED CLARITY"
+        : "WORKSPACE / 17-FEATURE INTELLIGENCE";
   }
   if ($("workspaceSub")) {
-    $("workspaceSub").textContent = isClient
+    $("workspaceSub").textContent = isClientLike
       ? "Review confirmed requirements, reply to open questions, and approve optional suggestions."
       : "Separate verbatim client evidence, interpretation, and optional suggestions before writing code.";
   }
 
-  if (isClient) {
+  if (isClientLike) {
     const activeTab = document.querySelector(".tab-btn.active");
     if (activeTab && activeTab.dataset.tab === "tab-risks") {
       activateTab("tab-evidence");
@@ -1147,81 +1238,177 @@ function applyUserRoleUI(user) {
 
   updateShareClientBar(currentAnalysis?.project_id || null, "");
   window.BriefReadyAI?.refreshContext();
-  window.BriefReadyWorkflow?.refreshBadge();
-  window.BriefReadyMarketplace?.loadConversations();
+  if (user) {
+    window.BriefReadyWorkflow?.refreshBadge();
+    window.BriefReadyMarketplace?.loadConversations();
+  }
 }
+
+const ROLE_MODAL_META = {
+  user: {
+    label: "User / Team",
+    loginTitle: "Sign in to User / Team Workspace",
+    regTitle: "Create a User / Team Account",
+    sub: "Analyze client briefs, track clarification history, and collaborate with your team.",
+  },
+  freelancer: {
+    label: "Freelancer",
+    loginTitle: "Sign in to Freelancer Hub",
+    regTitle: "Create a Freelancer Account",
+    sub: "Browse open projects, submit proposals, deliver milestones, and manage your portfolio.",
+  },
+  client: {
+    label: "Client",
+    loginTitle: "Sign in to Client Portal",
+    regTitle: "Create a Client Account",
+    sub: "Review shared briefs, answer clarification questions, hire talent, and approve deliverables.",
+  },
+  project_owner: {
+    label: "Project Owner",
+    loginTitle: "Sign in to Project Owner Portal",
+    regTitle: "Create a Project Owner Account",
+    sub: "Publish marketplace listings, compare proposals, manage workflows, and oversee milestones.",
+  },
+};
 
 function syncLoginModalText() {
-  const isClient = selectedAuthRole === "client";
-  const isAdmin = selectedAuthRole === "admin";
+  const safeRole = ROLE_MODAL_META[selectedAuthRole] ? selectedAuthRole : "user";
+  selectedAuthRole = safeRole;
+  const meta = ROLE_MODAL_META[safeRole];
   const isReg = selectedAuthMode === "register";
-  $("roleTabUser")?.classList.toggle("active", !isClient && !isAdmin);
-  $("roleTabClient")?.classList.toggle("active", isClient);
-  $("roleTabAdmin")?.classList.toggle("active", isAdmin);
+
+  const tabMap = {
+    user: "roleTabUser",
+    freelancer: "roleTabFreelancer",
+    client: "roleTabClient",
+    project_owner: "roleTabOwner",
+  };
+  Object.entries(tabMap).forEach(([r, id]) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.toggle("active", r === safeRole);
+    el.setAttribute("aria-selected", r === safeRole ? "true" : "false");
+  });
+
   $("authModeLogin")?.classList.toggle("active", !isReg);
   $("authModeRegister")?.classList.toggle("active", isReg);
-  $("authModeRegister")?.classList.toggle("hidden", isAdmin);
+  $("authModeRegister")?.classList.remove("hidden");
   $("authNameField")?.classList.toggle("hidden", !isReg);
+  if ($("authPassword")) {
+    $("authPassword").setAttribute("autocomplete", isReg ? "new-password" : "current-password");
+  }
   if ($("loginModalTitle")) {
-    $("loginModalTitle").textContent = isAdmin
-      ? "Sign in to Admin Moderation Panel"
-      : isReg
-        ? (isClient ? "Create a Client Account" : "Create a Freelancer Account")
-        : (isClient ? "Sign in to Client Portal" : "Sign in as Freelancer / Team User");
+    $("loginModalTitle").textContent = isReg ? meta.regTitle : meta.loginTitle;
   }
   if ($("loginModalSub")) {
-    $("loginModalSub").textContent = isAdmin
-      ? "Manage users, project listings, disputes, and real-time platform analytics."
-      : isClient
-        ? "Publish projects, review AI analysis, hire freelancers, manage milestones & approve briefs."
-        : "Browse marketplace projects, submit proposals, manage portfolio, deliver milestones & use all 17 BriefReady tools.";
+    $("loginModalSub").textContent = meta.sub;
   }
-  if ($("authSubmitBtn")) {
-    const who = isAdmin ? "Admin" : (isClient ? "Client" : "Freelancer");
-    $("authSubmitBtn").innerHTML = `${isReg ? "Create" : "Sign in as"} ${who} <span>→</span>`;
+  if ($("authSubmitBtn") && !$("authSubmitBtn").classList.contains("btn-loading")) {
+    $("authSubmitBtn").innerHTML = `${isReg ? "Create" : "Sign in as"} ${meta.label} <span>→</span>`;
   }
 }
 
-function openLoginModal(role = "freelancer") {
-  selectedAuthRole = role === "user" ? "freelancer" : role;
+function openLoginModal(role = "user") {
+  $("adminLoginModal")?.classList.add("hidden");
+  selectedAuthRole = ROLE_MODAL_META[role] ? role : "user";
   selectedAuthMode = "login";
-  $("authError").textContent = "";
+  clearAuthErrors();
   syncLoginModalText();
   $("loginModal")?.classList.remove("hidden");
+  setTimeout(() => $("authEmail")?.focus(), 20);
 }
 window.openLoginModal = openLoginModal;
 
+function openAdminLoginModal() {
+  $("loginModal")?.classList.add("hidden");
+  if ($("adminAuthError")) $("adminAuthError").textContent = "";
+  if ($("adminPassword")) $("adminPassword").value = "";
+  $("adminLoginModal")?.classList.remove("hidden");
+  setTimeout(() => $("adminEmail")?.focus(), 20);
+}
+window.openAdminLoginModal = openAdminLoginModal;
+
+function closeAuthModals() {
+  $("loginModal")?.classList.add("hidden");
+  $("adminLoginModal")?.classList.add("hidden");
+}
+
+function wirePwdToggle(btnId, inputId) {
+  const btn = $(btnId);
+  const inp = $(inputId);
+  if (!btn || !inp) return;
+  btn.addEventListener("click", () => {
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    btn.textContent = show ? "Hide" : "Show";
+    btn.setAttribute("aria-pressed", show ? "true" : "false");
+    btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+  });
+}
+wirePwdToggle("authPwdToggle", "authPassword");
+wirePwdToggle("adminPwdToggle", "adminPassword");
+
+[
+  ["authFullName", "authNameErr"],
+  ["authEmail", "authEmailErr"],
+  ["authPassword", "authPwdErr"],
+].forEach(([inputId, errId]) => {
+  $(inputId)?.addEventListener("input", () => {
+    $(inputId)?.removeAttribute("aria-invalid");
+    if ($(errId)) $(errId).textContent = "";
+    if ($("authError")) $("authError").textContent = "";
+  });
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (!$("adminLoginModal")?.classList.contains("hidden")) $("adminLoginModal").classList.add("hidden");
+    else if (!$("loginModal")?.classList.contains("hidden")) $("loginModal").classList.add("hidden");
+    else if (!$("mpDetailModal")?.classList.contains("hidden")) $("mpDetailModal").classList.add("hidden");
+  }
+});
+
 $("roleTabUser")?.addEventListener("click", () => {
+  selectedAuthRole = "user";
+  clearAuthErrors();
+  syncLoginModalText();
+});
+$("roleTabFreelancer")?.addEventListener("click", () => {
   selectedAuthRole = "freelancer";
-  $("authError").textContent = "";
+  clearAuthErrors();
   syncLoginModalText();
 });
 $("roleTabClient")?.addEventListener("click", () => {
   selectedAuthRole = "client";
-  $("authError").textContent = "";
+  clearAuthErrors();
   syncLoginModalText();
 });
-$("roleTabAdmin")?.addEventListener("click", () => {
-  selectedAuthRole = "admin";
-  selectedAuthMode = "login";
-  $("authError").textContent = "";
+$("roleTabOwner")?.addEventListener("click", () => {
+  selectedAuthRole = "project_owner";
+  clearAuthErrors();
   syncLoginModalText();
 });
 $("authModeLogin")?.addEventListener("click", () => {
   selectedAuthMode = "login";
-  $("authError").textContent = "";
+  clearAuthErrors();
   syncLoginModalText();
 });
 $("authModeRegister")?.addEventListener("click", () => {
-  if (selectedAuthRole === "admin") return;
   selectedAuthMode = "register";
-  $("authError").textContent = "";
+  clearAuthErrors();
   syncLoginModalText();
 });
 
-$("openLoginBtn")?.addEventListener("click", () => openLoginModal("freelancer"));
-$("topbarAccountBtn")?.addEventListener("click", () => openLoginModal(currentUser?.role || "freelancer"));
+$("openLoginBtn")?.addEventListener("click", () => openLoginModal("user"));
+$("topbarAccountBtn")?.addEventListener("click", () => {
+  if (currentUser?.role === "admin") openAdminLoginModal();
+  else openLoginModal(currentUser?.role || "user");
+});
 $("closeLoginModalBtn")?.addEventListener("click", () => $("loginModal")?.classList.add("hidden"));
+$("openAdminLoginBtn")?.addEventListener("click", openAdminLoginModal);
+$("modalOpenAdminBtn")?.addEventListener("click", openAdminLoginModal);
+$("closeAdminLoginBtn")?.addEventListener("click", () => $("adminLoginModal")?.classList.add("hidden"));
+$("backToStandardLoginBtn")?.addEventListener("click", () => openLoginModal("user"));
 $("continueGuestBtn")?.addEventListener("click", () => {
   sessionStorage.setItem("briefready_guest_dismissed", "1");
   $("loginModal")?.classList.add("hidden");
@@ -1230,33 +1417,69 @@ $("continueGuestBtn")?.addEventListener("click", () => {
 $("forgotPwdToggleBtn")?.addEventListener("click", () => {
   $("forgotPwdBox")?.classList.toggle("hidden");
   $("resetPwdBox")?.classList.add("hidden");
+  if ($("forgotPwdMsg")) $("forgotPwdMsg").textContent = "";
 });
 $("resetTokenToggleBtn")?.addEventListener("click", () => {
   $("resetPwdBox")?.classList.toggle("hidden");
   $("forgotPwdBox")?.classList.add("hidden");
+  if ($("resetPwdMsg")) $("resetPwdMsg").textContent = "";
 });
+
 $("forgotPwdSubmitBtn")?.addEventListener("click", async () => {
   const email = ($("forgotEmailInput")?.value || "").trim();
   const msgEl = $("forgotPwdMsg");
-  if (!email) {
-    if (msgEl) msgEl.textContent = "Enter your email address.";
+  const btn = $("forgotPwdSubmitBtn");
+  if (!msgEl) return;
+  if (!_validEmail(email)) {
+    msgEl.className = "small error";
+    msgEl.textContent = _t("auth.err.emailRequired", "Please enter a valid email address.");
     return;
   }
+  const idle = btn?.innerHTML;
+  setBtnLoading(btn, true, "Sending…");
+  msgEl.className = "small muted";
+  msgEl.textContent = "Preparing reset instructions…";
   try {
-    const res = await fetch("/api/auth/forgot-password", {
+    const resp = await fetch("/api/auth/forgot-password", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email }),
-    }).then((r) => r.json());
-    if (msgEl) msgEl.textContent = res.message || "Reset instructions requested.";
+    });
+    const res = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(res.detail || `Request failed (HTTP ${resp.status}).`);
+    }
+    msgEl.className = res.email_configured ? "small success-msg" : "small muted";
+    msgEl.textContent = res.message || "If an account exists for that email address, password reset instructions have been prepared.";
+    if (res.email_configured === false) {
+      msgEl.textContent += " (Email provider is not configured on this server; paste a reset token manually if testing locally.)";
+    }
   } catch (err) {
-    if (msgEl) msgEl.textContent = err.message;
+    msgEl.className = "small error";
+    msgEl.textContent = err.message || "Unable to request password reset right now.";
+  } finally {
+    setBtnLoading(btn, false, null, idle);
   }
 });
+
 $("resetPwdSubmitBtn")?.addEventListener("click", async () => {
   const token = ($("resetTokenInput")?.value || "").trim();
   const newPassword = $("resetNewPwdInput")?.value || "";
   const msgEl = $("resetPwdMsg");
+  const btn = $("resetPwdSubmitBtn");
+  if (!msgEl) return;
+  if (!token) {
+    msgEl.className = "small error";
+    msgEl.textContent = "Please paste the reset token from your email.";
+    return;
+  }
+  if (newPassword.length < 8) {
+    msgEl.className = "small error";
+    msgEl.textContent = _t("auth.err.passwordShort", "Password must be at least 8 characters long.");
+    return;
+  }
+  const idle = btn?.innerHTML;
+  setBtnLoading(btn, true, "Updating…");
   try {
     const resp = await fetch("/api/auth/reset-password", {
       method: "POST",
@@ -1265,26 +1488,56 @@ $("resetPwdSubmitBtn")?.addEventListener("click", async () => {
       body: JSON.stringify({ token, new_password: newPassword }),
     });
     const res = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(res.detail || "Password reset failed.");
-    if (msgEl) msgEl.textContent = res.message || "Password updated. You can sign in now.";
+    if (!resp.ok) throw new Error(res.detail || `Password reset failed (HTTP ${resp.status}).`);
+    // Backend revokes all sessions on reset — clear local session state too.
+    setSessionToken("");
+    window.BriefReadyMarketplace?.onLogout?.();
+    applyUserRoleUI(null);
+    msgEl.className = "small success-msg";
+    msgEl.textContent = res.message || "Password updated. You can sign in now.";
     $("resetNewPwdInput").value = "";
+    $("resetTokenInput").value = "";
   } catch (err) {
-    if (msgEl) msgEl.textContent = err.message;
+    msgEl.className = "small error";
+    msgEl.textContent = err.message || "Password reset failed.";
+  } finally {
+    setBtnLoading(btn, false, null, idle);
   }
 });
 
 $("authForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  $("authError").textContent = "";
+  clearAuthErrors();
   const email = ($("authEmail")?.value || "").trim();
   const password = $("authPassword")?.value || "";
   const fullName = ($("authFullName")?.value || "").trim();
+  const isReg = selectedAuthMode === "register";
+
+  let hasErr = false;
+  if (isReg && fullName.length < 2) {
+    setFieldError("authFullName", "authNameErr", _t("auth.err.nameShort", "Please enter your full name (at least 2 characters)."));
+    hasErr = true;
+  }
+  if (!_validEmail(email)) {
+    setFieldError("authEmail", "authEmailErr", _t("auth.err.emailRequired", "Please enter a valid email address."));
+    hasErr = true;
+  }
+  if (!password) {
+    setFieldError("authPassword", "authPwdErr", _t("auth.err.passwordRequired", "Please enter your password."));
+    hasErr = true;
+  } else if (isReg && password.length < 8) {
+    setFieldError("authPassword", "authPwdErr", _t("auth.err.passwordShort", "Password must be at least 8 characters long."));
+    hasErr = true;
+  }
+  if (hasErr) return;
+
   const btn = $("authSubmitBtn");
-  if (btn) btn.disabled = true;
+  const idleHtml = btn?.innerHTML;
+  setBtnLoading(btn, true, isReg ? _t("auth.status.creating", "Creating account…") : _t("auth.status.signingIn", "Signing in…"));
 
   try {
-    const endpoint = selectedAuthMode === "register" ? "/api/auth/register" : "/api/auth/login";
-    const body = selectedAuthMode === "register"
+    const endpoint = isReg ? "/api/auth/register" : "/api/auth/login";
+    const body = isReg
       ? { full_name: fullName, email, password, role: selectedAuthRole }
       : { email, password, expected_role: selectedAuthRole };
     const res = await fetch(endpoint, {
@@ -1295,28 +1548,64 @@ $("authForm")?.addEventListener("submit", async (e) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.detail || "Authentication failed.");
+      throw new Error(data.detail || `Authentication failed (HTTP ${res.status}).`);
     }
     setSessionToken(data.token);
     sessionStorage.removeItem("briefready_guest_dismissed");
     applyUserRoleUI(data.user);
-    $("loginModal")?.classList.add("hidden");
+    closeAuthModals();
     $("authPassword").value = "";
-    if (data.user.role === "client") {
-      showView("client_dash");
-    } else if (data.user.role === "admin") {
-      showView("admin_dash");
-    } else {
-      showView("freelancer_dash");
-    }
+    showView(dashboardForRole(data.user.role));
   } catch (err) {
-    $("authError").textContent = err.message;
+    if ($("authError")) $("authError").textContent = err.message || "Authentication failed.";
   } finally {
-    if (btn) btn.disabled = false;
+    setBtnLoading(btn, false, null, idleHtml);
+    syncLoginModalText();
+  }
+});
+
+$("adminAuthForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = $("adminAuthError");
+  if (errEl) errEl.textContent = "";
+  const email = ($("adminEmail")?.value || "").trim();
+  const password = $("adminPassword")?.value || "";
+  if (!_validEmail(email) || !password) {
+    if (errEl) errEl.textContent = "Please enter a valid admin email and password.";
+    return;
+  }
+  const btn = $("adminSubmitBtn");
+  const idleHtml = btn?.innerHTML;
+  setBtnLoading(btn, true, _t("auth.status.signingIn", "Signing in…"));
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password, expected_role: "admin" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `Admin login failed (HTTP ${res.status}).`);
+    }
+    if (data.user?.role !== "admin") {
+      throw new Error("Administrator role required.");
+    }
+    setSessionToken(data.token);
+    sessionStorage.removeItem("briefready_guest_dismissed");
+    applyUserRoleUI(data.user);
+    closeAuthModals();
+    $("adminPassword").value = "";
+    showView("admin_dash");
+  } catch (err) {
+    if (errEl) errEl.textContent = err.message || "Admin login failed.";
+  } finally {
+    setBtnLoading(btn, false, null, idleHtml);
   }
 });
 
 $("logoutBtn")?.addEventListener("click", async () => {
+  const prevRole = currentUser?.role || "user";
   try {
     await fetch("/api/auth/logout", {
       method: "POST",
@@ -1325,8 +1614,19 @@ $("logoutBtn")?.addEventListener("click", async () => {
     });
   } catch (_) {}
   setSessionToken("");
+  sessionStorage.removeItem("briefready_guest_dismissed");
+  window.BriefReadyMarketplace?.onLogout?.();
+  if ($("historyList")) $("historyList").innerHTML = "";
+  if ($("wfList")) $("wfList").innerHTML = "";
+  if ($("forgotPwdMsg")) $("forgotPwdMsg").textContent = "";
+  if ($("resetPwdMsg")) $("resetPwdMsg").textContent = "";
+  $("forgotPwdBox")?.classList.add("hidden");
+  $("resetPwdBox")?.classList.add("hidden");
+  if ($("authInfo")) { $("authInfo").textContent = ""; $("authInfo").classList.add("hidden"); }
   applyUserRoleUI(null);
-  openLoginModal("freelancer");
+  showView("marketplace");
+  if (prevRole === "admin") openAdminLoginModal();
+  else openLoginModal(ROLE_MODAL_META[prevRole] ? prevRole : "user");
 });
 
 $("assignClientBtn")?.addEventListener("click", async () => {
@@ -1357,18 +1657,16 @@ async function restoreSessionOnLoad() {
     if (res.ok) {
       const user = await res.json();
       applyUserRoleUI(user);
-      if (user.role === "client") showView("client_dash");
-      else if (user.role === "admin") showView("admin_dash");
-      else showView("freelancer_dash");
+      showView(dashboardForRole(user.role));
       return;
     }
     if (res.status === 401 && hadStoredToken) {
       const errData = await res.json().catch(() => ({}));
       setSessionToken("");
       applyUserRoleUI(null);
-      openLoginModal("freelancer");
+      openLoginModal("user");
       if ($("authError")) {
-        $("authError").textContent = errData.detail || "Your session has expired. Please sign in again.";
+        $("authError").textContent = errData.detail || _t("auth.err.sessionExpired", "Your session has expired. Please sign in again.");
       }
       return;
     }
@@ -1376,7 +1674,7 @@ async function restoreSessionOnLoad() {
   setSessionToken("");
   applyUserRoleUI(null);
   if (!sessionStorage.getItem("briefready_guest_dismissed")) {
-    openLoginModal("freelancer");
+    openLoginModal("user");
   }
 }
 
@@ -1388,7 +1686,7 @@ async function handleEmailActionTokensOnLoad() {
   window.history.replaceState({}, document.title, window.location.pathname);
 
   if (verifyTok) {
-    openLoginModal("freelancer");
+    openLoginModal("user");
     try {
       const resp = await fetch("/api/auth/verify-email", {
         method: "POST",
@@ -1404,10 +1702,10 @@ async function handleEmailActionTokensOnLoad() {
         info.classList.remove("hidden");
       }
     } catch (err) {
-      $("authError").textContent = err.message;
+      if ($("authError")) $("authError").textContent = err.message;
     }
   } else if (resetTok) {
-    openLoginModal("freelancer");
+    openLoginModal("user");
     $("resetPwdBox")?.classList.remove("hidden");
     if ($("resetTokenInput")) $("resetTokenInput").value = resetTok;
   }

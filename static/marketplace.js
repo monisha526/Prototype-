@@ -16,6 +16,10 @@
     return currentUser && (currentUser.role === "freelancer" || currentUser.role === "user");
   }
 
+  function isClientLike() {
+    return currentUser && (currentUser.role === "client" || currentUser.role === "project_owner");
+  }
+
   function isAdmin() {
     return currentUser && currentUser.role === "admin";
   }
@@ -40,6 +44,7 @@
     };
     fill("mpCatFilter", true);
     fill("cdCategory", false);
+    fill("odCategory", false);
     fill("fpCategory", false);
     return categories;
   }
@@ -862,17 +867,184 @@
     }
   }
 
+  /* ---------- Team / User Dashboard ---------- */
+
+  async function loadTeamDashboard() {
+    if (!currentUser || currentUser.role !== "user") return;
+    if ($("tdError")) $("tdError").textContent = "";
+    try {
+      const [projects, wfDash] = await Promise.all([
+        apiFetch("/api/projects"),
+        apiFetch("/api/workflow"),
+      ]);
+      const wfs = wfDash.workflows || [];
+      const pendingWf = wfs.filter((w) => w.status === "awaiting_freelancer" || w.status === "awaiting_approval").length;
+      const approvedWf = wfs.filter((w) => w.status === "approved").length;
+      const avgScore = projects.length
+        ? Math.round(projects.reduce((s, p) => s + Number(p.readiness_score || 0), 0) / projects.length)
+        : 0;
+      $("tdStats").innerHTML = `
+        <div class="stat"><span class="stat-icon purple-icon">▣</span><strong>${projects.length}</strong><small>SAVED ANALYSES</small></div>
+        <div class="stat"><span class="stat-icon cyan-icon">⇄</span><strong>${wfs.length}</strong><small>WORKFLOWS</small></div>
+        <div class="stat"><span class="stat-icon yellow">!</span><strong>${pendingWf}</strong><small>NEEDS REVIEW</small></div>
+        <div class="stat"><span class="stat-icon green">✓</span><strong>${approvedWf}</strong><small>APPROVED</small></div>
+        <div class="stat"><span class="stat-icon green">%</span><strong>${avgScore}</strong><small>AVG READINESS</small></div>
+      `;
+      $("tdProjectsList").innerHTML = projects.length ? projects.slice(0, 6).map((p) => `
+        <div class="history-row">
+          <div>
+            <strong>${esc(p.project_name)}</strong>
+            <div class="history-meta">${esc(p.language_name)} · Readiness ${p.readiness_score}/100 · ${esc(p.analysis_mode)}</div>
+          </div>
+          <button class="btn-sm td-open-hist" type="button">Open History</button>
+        </div>
+      `).join("") : '<p class="muted small">No saved analyses yet. Start a New Analysis to evaluate client requirements.</p>';
+      $("tdProjectsList").querySelectorAll(".td-open-hist").forEach((b) => b.addEventListener("click", () => showView("history")));
+
+      $("tdWorkflowList").innerHTML = wfs.length ? wfs.slice(0, 6).map((w) => `
+        <div class="history-row">
+          <div>
+            <strong>${esc(w.project_name)}</strong>
+            <div class="history-meta">${esc(w.status.toUpperCase())} · Client: ${esc(w.client_name)}</div>
+          </div>
+          <button class="btn-sm td-open-wf" type="button">Review</button>
+        </div>
+      `).join("") : '<p class="muted small">No clarification workflows assigned to your team account yet.</p>';
+      $("tdWorkflowList").querySelectorAll(".td-open-wf").forEach((b) => b.addEventListener("click", () => showView("workflow")));
+    } catch (err) {
+      if ($("tdError")) $("tdError").textContent = err.message;
+    }
+  }
+
+  /* ---------- Project Owner Dashboard ---------- */
+
+  async function loadOwnerDashboard() {
+    await ensureCategories();
+    if (!currentUser || currentUser.role !== "project_owner") return;
+    if ($("odError")) $("odError").textContent = "";
+    try {
+      const [mine, txs, gw, wfDash] = await Promise.all([
+        apiFetch("/api/marketplace/projects?mine=true"),
+        apiFetch("/api/payments/transactions"),
+        apiFetch("/api/payments/status"),
+        apiFetch("/api/workflow"),
+      ]);
+      const wfs = wfDash.workflows || [];
+      const openCnt = mine.filter((p) => p.status === "open").length;
+      const activeCnt = mine.filter((p) => p.status === "in_progress").length;
+      const propsCnt = mine.reduce((s, p) => s + (p.proposal_count || 0), 0);
+      $("odStats").innerHTML = `
+        <div class="stat"><span class="stat-icon purple-icon">◆</span><strong>${mine.length}</strong><small>OWNED PROJECTS</small></div>
+        <div class="stat"><span class="stat-icon green">●</span><strong>${openCnt}</strong><small>OPEN</small></div>
+        <div class="stat"><span class="stat-icon cyan-icon">⇄</span><strong>${activeCnt}</strong><small>IN PROGRESS</small></div>
+        <div class="stat"><span class="stat-icon yellow">✉</span><strong>${propsCnt}</strong><small>PROPOSALS</small></div>
+        <div class="stat"><span class="stat-icon green">₹</span><strong>${txs.length}</strong><small>PAYMENTS</small></div>
+      `;
+      if ($("odGwStatus")) $("odGwStatus").textContent = gw.active_gateway ? `SANDBOX: ${gw.active_gateway.toUpperCase()}` : "GATEWAY KEY NOT SET";
+      $("odProjectsList").innerHTML = mine.length ? mine.map((p) => `
+        <div class="history-row">
+          <div>
+            <strong>${esc(p.title)}</strong>
+            <div class="history-meta">${esc(p.category)} · ${fmtMoney(p.budget_min, p.currency)}–${fmtMoney(p.budget_max, p.currency)} · <strong>${esc(p.status.toUpperCase())}</strong> · ${p.proposal_count} proposal(s)</div>
+          </div>
+          <button class="btn-sm od-open-btn" data-id="${esc(p.id)}" type="button">Manage</button>
+        </div>
+      `).join("") : '<p class="muted small">No project listings published yet.</p>';
+      $("odProjectsList").querySelectorAll(".od-open-btn").forEach((b) => b.addEventListener("click", () => openProjectModal(b.dataset.id)));
+
+      $("odWorkflowList").innerHTML = wfs.length ? wfs.slice(0, 6).map((w) => `
+        <div class="history-row">
+          <div>
+            <strong>${esc(w.project_name)}</strong>
+            <div class="history-meta">${esc(w.status.toUpperCase())} · Round ${w.round_number || 0}</div>
+          </div>
+          <button class="btn-sm od-wf-open" type="button">Open</button>
+        </div>
+      `).join("") : '<p class="muted small">No clarification workflows created yet.</p>';
+      $("odWorkflowList").querySelectorAll(".od-wf-open").forEach((b) => b.addEventListener("click", () => showView("workflow")));
+
+      $("odTransactionsList").innerHTML = txs.length ? txs.map((t) => `
+        <div class="history-row"><div><strong>${esc(t.milestone_title)}</strong> <span class="muted small">(${esc(t.project_title)})</span><div class="history-meta">${fmtMoney(t.amount, t.currency)} · ${esc(t.gateway)} · <strong>${esc(t.status)}</strong></div></div><div class="small muted" style="max-width:340px">${esc(t.note)}</div></div>
+      `).join("") : `<p class="muted small">${esc(gw.note)}</p>`;
+    } catch (err) {
+      if ($("odError")) $("odError").textContent = err.message;
+    }
+  }
+
+  async function submitOwnerProject(publish) {
+    $("odError").textContent = "";
+    $("odSuccess").textContent = "";
+    const title = ($("odTitle")?.value || "").trim();
+    const desc = ($("odDesc")?.value || "").trim();
+    if (title.length < 4) { $("odError").textContent = "Project title must be at least 4 characters."; return; }
+    if (desc.length < 20) { $("odError").textContent = "Project description must be at least 20 characters."; return; }
+    try {
+      const skills = ($("odSkills").value || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const proj = await apiFetch("/api/marketplace/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          category: $("odCategory").value,
+          budget_min: Number($("odBudgetMin").value || 0),
+          budget_max: Number($("odBudgetMax").value || 0),
+          currency: $("odCurrency").value,
+          timeline_days: Number($("odTimeline").value || 14),
+          skills,
+          description: desc,
+          publish,
+          run_ai_analysis: $("odRunAi").checked,
+        }),
+      });
+      $("odTitle").value = "";
+      $("odDesc").value = "";
+      $("odSkills").value = "";
+      $("odSuccess").textContent = `✓ ${publish ? "Published" : "Saved draft"}: ${proj.title}`;
+      loadOwnerDashboard();
+    } catch (err) { $("odError").textContent = err.message; }
+  }
+
+  function onLogout() {
+    closeActiveWs();
+    activeConvId = null;
+    pendingAttachment = null;
+    [
+      "tdStats", "tdProjectsList", "tdWorkflowList", "tdError",
+      "cdStats", "cdProjectsList", "cdTransactionsList", "cdError", "cdSuccess",
+      "odStats", "odProjectsList", "odWorkflowList", "odTransactionsList", "odError", "odSuccess",
+      "fdStats", "fdActiveProjects", "fdProposalsList", "fdTransactionsList", "fpMsg",
+      "adStats", "adUsersList", "adDisputesList", "adProjectsList", "adActivityList",
+      "msgConvList", "msgThread",
+    ].forEach((id) => { const el = $(id); if (el) el.innerHTML = ""; });
+    if ($("msgBadge")) { $("msgBadge").textContent = "0"; $("msgBadge").classList.add("hidden"); }
+    if ($("wfBadge")) { $("wfBadge").textContent = "0"; $("wfBadge").classList.add("hidden"); }
+    if ($("msgActiveTitle")) $("msgActiveTitle").textContent = "Select a conversation";
+    if ($("msgWsStatus")) $("msgWsStatus").textContent = "Disconnected";
+    if ($("msgBodyInput")) $("msgBodyInput").disabled = true;
+    if ($("msgSendBtn")) $("msgSendBtn").disabled = true;
+    if ($("msgAiDraftBtn")) $("msgAiDraftBtn").disabled = true;
+  }
+
   /* ---------- Event Wiring ---------- */
 
   $("mpApplyFilterBtn")?.addEventListener("click", loadMarketplace);
   $("mpPostShortcutBtn")?.addEventListener("click", () => {
-    if (currentUser && (currentUser.role === "client" || currentUser.role === "admin")) showView("client_dash");
-    else openLoginModal("client");
+    if (currentUser && currentUser.role === "project_owner") showView("owner_dash");
+    else if (currentUser && currentUser.role === "client") showView("client_dash");
+    else openLoginModal("project_owner");
   });
   $("mpModalCloseBtn")?.addEventListener("click", () => $("mpDetailModal")?.classList.add("hidden"));
+  $("tdNewAnalysisBtn")?.addEventListener("click", () => showView("analyze"));
+  $("tdRefreshBtn")?.addEventListener("click", loadTeamDashboard);
+  $("tdViewHistoryBtn")?.addEventListener("click", () => showView("history"));
+  $("tdViewWorkflowBtn")?.addEventListener("click", () => showView("workflow"));
   $("cdRefreshBtn")?.addEventListener("click", loadClientDashboard);
   $("cdPublishBtn")?.addEventListener("click", () => submitClientProject(true));
   $("cdSaveDraftBtn")?.addEventListener("click", () => submitClientProject(false));
+  $("odWorkflowBtn")?.addEventListener("click", () => showView("workflow"));
+  $("odRefreshBtn")?.addEventListener("click", loadOwnerDashboard);
+  $("odPublishBtn")?.addEventListener("click", () => submitOwnerProject(true));
+  $("odSaveDraftBtn")?.addEventListener("click", () => submitOwnerProject(false));
   $("fdRefreshBtn")?.addEventListener("click", loadFreelancerDashboard);
   $("fpSaveBtn")?.addEventListener("click", saveFreelancerProfile);
   $("msgRefreshBtn")?.addEventListener("click", loadConversations);
@@ -942,11 +1114,14 @@
 
   window.BriefReadyMarketplace = {
     loadMarketplace,
+    loadTeamDashboard,
+    loadOwnerDashboard,
     loadClientDashboard,
     loadFreelancerDashboard,
     loadConversations,
     loadAdminDashboard,
     ensureCategories,
     openProjectModal,
+    onLogout,
   };
 })();

@@ -152,7 +152,7 @@
 
   function renderWorkflowCard(wf) {
     const meta = STATUS_META[wf.status] || STATUS_META.draft;
-    const isClient = currentUser && currentUser.role === "client";
+    const isClient = Boolean(currentUser && (currentUser.role === "client" || currentUser.role === "project_owner"));
     const isReviewer = isReviewerRole(currentUser);
     const qs = wf.question_summary || {};
     const excludedCount = (wf.excluded_items || []).length;
@@ -663,7 +663,7 @@
     }
 
     guestBox?.classList.add("hidden");
-    const isClient = currentUser.role === "client";
+    const isClient = currentUser.role === "client" || currentUser.role === "project_owner";
     draftCard?.classList.toggle("hidden", !isClient);
 
     try {

@@ -276,8 +276,8 @@ def save_client_draft(
 ) -> WorkflowRecord:
     """Client saves or updates their project details as a private draft."""
     init_db()
-    if user.role != "client":
-        raise WorkflowError(403, "Only Client accounts can create or edit client drafts.")
+    if user.role not in ("client", "project_owner"):
+        raise WorkflowError(403, "Only Client or Project Owner accounts can create or edit drafts.")
 
     clean_name = (project_name or "").strip()
     if len(clean_name) < 2:
@@ -348,8 +348,8 @@ def save_client_draft(
 def submit_client_draft(workflow_id: str, user: UserProfile) -> WorkflowRecord:
     """Submit a saved client draft -> split into Confirmed / Unconfirmed & alert Freelancer."""
     init_db()
-    if user.role != "client":
-        raise WorkflowError(403, "Only the Client can submit a draft.")
+    if user.role not in ("client", "project_owner"):
+        raise WorkflowError(403, "Only the Client or Project Owner can submit a draft.")
 
     with _connect() as conn:
         row = _fetch_row(conn, workflow_id)
@@ -520,8 +520,8 @@ def client_respond_to_questions(
 ) -> WorkflowRecord:
     """Client answers unconfirmed questions -> concrete replies flagged for freelancer verification; vague replies stay unconfirmed."""
     init_db()
-    if user.role != "client":
-        raise WorkflowError(403, "Only the Client can respond to these questions.")
+    if user.role not in ("client", "project_owner"):
+        raise WorkflowError(403, "Only the Client or Project Owner can respond to these questions.")
 
     with _connect() as conn:
         row = _fetch_row(conn, workflow_id)
@@ -930,7 +930,7 @@ def get_workflow_dashboard(user: UserProfile) -> WorkflowDashboardResponse:
             notif_rows = conn.execute(
                 "SELECT * FROM workflow_notifications ORDER BY id DESC LIMIT 30"
             ).fetchall()
-        elif user.role == "client":
+        elif user.role in ("client", "project_owner"):
             wf_rows = conn.execute(
                 """
                 SELECT * FROM client_workflows
@@ -942,7 +942,7 @@ def get_workflow_dashboard(user: UserProfile) -> WorkflowDashboardResponse:
             notif_rows = conn.execute(
                 """
                 SELECT * FROM workflow_notifications
-                WHERE recipient_role = 'client' AND lower(recipient_email) = ?
+                WHERE recipient_role IN ('client', 'project_owner') AND lower(recipient_email) = ?
                 ORDER BY id DESC LIMIT 30
                 """,
                 (email_low,),
@@ -993,9 +993,9 @@ def mark_notifications_read(user: UserProfile) -> int:
     with _connect() as conn:
         if user.role == "admin":
             cur = conn.execute("UPDATE workflow_notifications SET is_read = 1 WHERE lower(recipient_email) = ?", (email_low,))
-        elif user.role == "client":
+        elif user.role in ("client", "project_owner"):
             cur = conn.execute(
-                "UPDATE workflow_notifications SET is_read = 1 WHERE recipient_role = 'client' AND lower(recipient_email) = ?",
+                "UPDATE workflow_notifications SET is_read = 1 WHERE recipient_role IN ('client', 'project_owner') AND lower(recipient_email) = ?",
                 (email_low,),
             )
         else:

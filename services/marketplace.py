@@ -323,8 +323,8 @@ def list_freelancers(q: str = "", category: str = "", skill: str = "") -> List[D
 
 def create_marketplace_project(user: UserProfile, payload: Dict[str, Any]) -> Dict[str, Any]:
     init_db()
-    if user.role not in ("client", "admin"):
-        raise MarketplaceError(403, "Only Client accounts can create marketplace projects.")
+    if user.role not in ("client", "project_owner", "admin"):
+        raise MarketplaceError(403, "Only Client or Project Owner accounts can create marketplace projects.")
     title = str(payload.get("title") or "").strip()
     desc = str(payload.get("description") or "").strip()
     if len(title) < 4:

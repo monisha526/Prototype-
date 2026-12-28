@@ -440,7 +440,7 @@ class HealthResponse(BaseModel):
 
 # ---------- Individual User & Client Auth ----------
 
-UserRole = Literal["user", "freelancer", "client", "admin"]
+UserRole = Literal["user", "freelancer", "client", "project_owner", "admin"]
 
 
 class RegisterRequest(BaseModel):

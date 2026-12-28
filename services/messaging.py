@@ -55,7 +55,7 @@ def get_or_create_conversation(
         other = conn.execute("SELECT id, role, full_name FROM users WHERE id = ?", (other_user_id,)).fetchone()
         if not other:
             raise MarketplaceError(404, "Target user not found.")
-        if user.role == "client":
+        if user.role in ("client", "project_owner"):
             client_id, freelancer_id = user.id, other["id"]
         else:
             client_id, freelancer_id = other["id"], user.id

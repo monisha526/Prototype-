@@ -5,34 +5,42 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BriefReady v3.0 — AI-Powered Freelance Marketplace</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%239333ea'/%3E%3Cstop offset='1' stop-color='%23d946ef'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='36' fill='white'%3EB%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=3.4">
+  <link rel="stylesheet" href="/static/styles.css?v=3.5">
 </head>
 <body>
 <div class="shell">
-  <aside class="sidebar">
+  <aside class="sidebar" aria-label="Primary navigation">
     <div class="brand">
       <span class="brand-mark">B</span>
       <span>brief<span class="purple">ready</span><small>PROJECT INTELLIGENCE</small></span>
     </div>
-    <div class="nav-label">MARKETPLACE</div>
-    <button class="nav" id="navMarketplace" type="button"><span class="ico">◈</span> Browse Projects</button>
-    <button class="nav hidden" id="navClientDash" type="button"><span class="ico">▣</span> Client Dashboard</button>
-    <button class="nav hidden" id="navFreelancerDash" type="button"><span class="ico">✦</span> Freelancer Hub</button>
-    <button class="nav" id="navMessages" type="button"><span class="ico">✉</span> Messages<span class="nav-badge hidden" id="msgBadge">0</span></button>
-    <button class="nav hidden" id="navAdminDash" type="button"><span class="ico">⚑</span> Admin Panel</button>
-    <div class="nav-label">WORKSPACE</div>
-    <button class="nav active" id="navAnalyze" type="button"><span class="ico">＋</span> <span id="navAnalyzeLabel">New Analysis</span></button>
-    <button class="nav" id="navWorkflow" type="button"><span class="ico">⇄</span> <span id="navWorkflowLabel">Client Workflow</span><span class="nav-badge hidden" id="wfBadge">0</span></button>
-    <button class="nav" id="navHistory" type="button"><span class="ico">◷</span> <span id="navHistoryLabel">Project History</span></button>
-    <button class="nav" id="navAssistant" type="button"><span class="ico">✦</span> BriefReady AI</button>
+    <div class="nav-label" data-i18n="nav.section.marketplace">MARKETPLACE</div>
+    <button class="nav" id="navMarketplace" type="button"><span class="ico">◈</span> <span data-i18n="nav.browseProjects">Browse Projects</span></button>
+    <button class="nav hidden" id="navTeamDash" type="button"><span class="ico">◧</span> <span data-i18n="nav.teamDash">Team Dashboard</span></button>
+    <button class="nav hidden" id="navFreelancerDash" type="button"><span class="ico">✦</span> <span data-i18n="nav.freelancerDash">Freelancer Hub</span></button>
+    <button class="nav hidden" id="navClientDash" type="button"><span class="ico">▣</span> <span data-i18n="nav.clientDash">Client Dashboard</span></button>
+    <button class="nav hidden" id="navOwnerDash" type="button"><span class="ico">◆</span> <span data-i18n="nav.ownerDash">Owner Dashboard</span></button>
+    <button class="nav" id="navMessages" type="button"><span class="ico">✉</span> <span data-i18n="nav.messages">Messages</span><span class="nav-badge hidden" id="msgBadge">0</span></button>
+    <button class="nav hidden" id="navAdminDash" type="button"><span class="ico">⚑</span> <span data-i18n="nav.adminDash">Admin Panel</span></button>
+    <div class="nav-label" data-i18n="nav.section.workspace">WORKSPACE</div>
+    <button class="nav active" id="navAnalyze" type="button"><span class="ico">＋</span> <span id="navAnalyzeLabel" data-i18n="nav.newAnalysis">New Analysis</span></button>
+    <button class="nav" id="navWorkflow" type="button"><span class="ico">⇄</span> <span id="navWorkflowLabel" data-i18n="nav.workflow">Client Workflow</span><span class="nav-badge hidden" id="wfBadge">0</span></button>
+    <button class="nav" id="navHistory" type="button"><span class="ico">◷</span> <span id="navHistoryLabel" data-i18n="nav.history">Project History</span></button>
+    <button class="nav" id="navAssistant" type="button"><span class="ico">✦</span> <span data-i18n="nav.assistant">BriefReady AI</span></button>
     <a class="nav" href="/docs" target="_blank" rel="noopener"><span class="ico">⌘</span> OpenAPI Docs</a>
-    <div class="nav-label">SECTIONS</div>
+    <div class="nav-label" data-i18n="nav.section.sections">SECTIONS</div>
     <a class="nav" href="#results" data-jump-tab="tab-evidence"><span class="ico">✓</span> Evidence &amp; Highlights</a>
     <a class="nav user-only" href="#results" data-jump-tab="tab-risks"><span class="ico">!</span> Conflicts &amp; Risks</a>
     <a class="nav" href="#results" data-jump-tab="tab-budget"><span class="ico">₹</span> Budget &amp; Effort</a>
     <a class="nav" href="#results" data-jump-tab="tab-comms"><span class="ico">✉</span> Questions &amp; Reply Pack</a>
     <a class="nav" href="#results" data-jump-tab="tab-scope"><span class="ico">✦</span> Suggestions &amp; Sim</a>
     <a class="nav" href="#results" data-jump-tab="tab-brief"><span class="ico">▣</span> Brief &amp; Change Diff</a>
+
+    <!-- UI Language Switcher -->
+    <div class="sidebar-lang">
+      <label for="uiLangSelect" class="nav-label" data-i18n="nav.language">LANGUAGE</label>
+      <select id="uiLangSelect" class="ui-lang-select" aria-label="Interface language"></select>
+    </div>
 
     <!-- Account Card -->
     <div class="sidebar-account" id="sidebarAccount">
@@ -41,9 +49,10 @@
         <strong id="accName">Guest Preview</strong>
         <span class="role-pill role-guest" id="accRoleBadge">GUEST</span>
       </div>
-      <button class="btn-sm acc-btn" id="openLoginBtn" type="button">Sign in</button>
-      <button class="btn-sm btn-danger acc-btn hidden" id="logoutBtn" type="button">Out</button>
+      <button class="btn-sm acc-btn" id="openLoginBtn" type="button" data-i18n="nav.signIn">Sign in</button>
+      <button class="btn-sm btn-danger acc-btn hidden" id="logoutBtn" type="button" data-i18n="nav.signOut">Out</button>
     </div>
+    <button class="admin-entry-link" id="openAdminLoginBtn" type="button" data-i18n="nav.adminLogin">Admin / Moderation Login</button>
 
     <div class="sidebar-bottom">
       <div class="status-dot warn" id="modeDot"></div>
@@ -553,15 +562,42 @@
       <div id="mpProjectGrid" class="mp-grid"></div>
     </div>
 
-    <!-- View: Client Dashboard -->
-    <div id="viewClientDash" class="hidden">
+    <!-- View: Team / User Dashboard (strictly for role='user') -->
+    <div id="viewTeamDash" class="hidden" aria-label="Team Dashboard">
       <header class="topbar">
         <div>
-          <div class="eyebrow">CLIENT COMMAND CENTER</div>
-          <h1>Client <span class="gradient">Dashboard.</span></h1>
+          <div class="eyebrow" data-i18n="dash.team.eyebrow">TEAM / USER WORKSPACE</div>
+          <h1><span data-i18n="dash.team.title">Team Dashboard</span><span class="gradient">.</span></h1>
+          <p class="muted" data-i18n="dash.team.sub">Manage project requirement analyses, review shared client briefs, track clarification workflows, and collaborate cleanly.</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="primary-btn" id="tdNewAnalysisBtn" type="button">＋ New Analysis</button>
+          <button class="ghost-btn" id="tdRefreshBtn" type="button" data-i18n="dash.refresh">↻ Refresh</button>
+        </div>
+      </header>
+      <div class="stat-grid mp-stat-grid" id="tdStats"></div>
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-head"><h3>Saved Analyses &amp; Briefs</h3><button class="btn-sm" id="tdViewHistoryBtn" type="button">View All</button></div>
+          <div id="tdProjectsList"><p class="muted small">Loading team projects…</p></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h3>Assigned Clarification Workflows</h3><button class="btn-sm" id="tdViewWorkflowBtn" type="button">Open Workflow</button></div>
+          <div id="tdWorkflowList"><p class="muted small">Loading workflow items…</p></div>
+        </div>
+      </div>
+      <div id="tdError" class="error" role="alert"></div>
+    </div>
+
+    <!-- View: Client Dashboard (strictly for role='client') -->
+    <div id="viewClientDash" class="hidden" aria-label="Client Dashboard">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow" data-i18n="dash.client.eyebrow">CLIENT COMMAND CENTER</div>
+          <h1><span data-i18n="dash.client.title">Client Dashboard</span><span class="gradient">.</span></h1>
           <p class="muted">Publish projects with instant AI requirement analysis, upload documents, shortlist &amp; hire freelancers, manage milestones, and review deliveries.</p>
         </div>
-        <button class="ghost-btn" id="cdRefreshBtn" type="button">↻ Refresh</button>
+        <button class="ghost-btn" id="cdRefreshBtn" type="button" data-i18n="dash.refresh">↻ Refresh</button>
       </header>
       <div class="stat-grid mp-stat-grid" id="cdStats"></div>
       <section class="input-card" style="margin-bottom:16px">
@@ -593,8 +629,8 @@
             <button class="primary-btn" id="cdPublishBtn" type="button">Publish Project →</button>
           </div>
         </div>
-        <div id="cdError" class="error"></div>
-        <div id="cdSuccess" class="success-msg"></div>
+        <div id="cdError" class="error" role="alert"></div>
+        <div id="cdSuccess" class="success-msg" role="status" aria-live="polite"></div>
       </section>
       <div class="panel">
         <div class="panel-head"><h3>My Marketplace Projects</h3></div>
@@ -603,6 +639,62 @@
       <div class="panel">
         <div class="panel-head"><h3>Payment &amp; Sandbox Transaction Records</h3><span class="tag warn" id="cdGwStatus">SANDBOX CHECK</span></div>
         <div id="cdTransactionsList"></div>
+      </div>
+    </div>
+
+    <!-- View: Project Owner Dashboard (strictly for role='project_owner') -->
+    <div id="viewOwnerDash" class="hidden" aria-label="Project Owner Dashboard">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow" data-i18n="dash.owner.eyebrow">PROJECT OWNER COMMAND CENTER</div>
+          <h1><span data-i18n="dash.owner.title">Owner Dashboard</span><span class="gradient">.</span></h1>
+          <p class="muted" data-i18n="dash.owner.sub">Create and publish marketplace listings, evaluate proposals, hire freelancers, track milestones, and oversee payments.</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="primary-btn" id="odWorkflowBtn" type="button">⇄ Client Workflow</button>
+          <button class="ghost-btn" id="odRefreshBtn" type="button" data-i18n="dash.refresh">↻ Refresh</button>
+        </div>
+      </header>
+      <div class="stat-grid mp-stat-grid" id="odStats"></div>
+      <section class="input-card" style="margin-bottom:16px">
+        <div class="panel-head">
+          <h3>Publish New Project Brief</h3>
+          <span class="tag suggest">PROJECT OWNER</span>
+        </div>
+        <div class="wf-grid-2">
+          <div><label for="odTitle">PROJECT TITLE</label><input id="odTitle" placeholder="e.g. SaaS Customer Onboarding Portal"></div>
+          <div><label for="odCategory">CATEGORY</label><select id="odCategory"></select></div>
+        </div>
+        <div class="wf-grid-3" style="margin-top:10px">
+          <div><label for="odBudgetMin">MIN BUDGET</label><input id="odBudgetMin" type="number" min="0" value="30000"></div>
+          <div><label for="odBudgetMax">MAX BUDGET</label><input id="odBudgetMax" type="number" min="0" value="75000"></div>
+          <div><label for="odCurrency">CURRENCY</label><select id="odCurrency"><option>INR</option><option>USD</option><option>EUR</option><option>GBP</option></select></div>
+        </div>
+        <div class="wf-grid-2" style="margin-top:10px">
+          <div><label for="odSkills">REQUIRED SKILLS (comma-separated)</label><input id="odSkills" placeholder="react, fastapi, razorpay, ui/ux"></div>
+          <div><label for="odTimeline">TIMELINE (DAYS)</label><input id="odTimeline" type="number" min="1" value="30"></div>
+        </div>
+        <div style="margin-top:10px">
+          <label for="odDesc">PROJECT DESCRIPTION</label>
+          <textarea id="odDesc" rows="4" placeholder="Outline project scope, milestones, integrations, and acceptance criteria…"></textarea>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between">
+          <label class="checkbox-inline"><input type="checkbox" id="odRunAi" checked> Run BriefReady Requirement Analysis on Publish</label>
+          <div style="display:flex;gap:8px">
+            <button class="ghost-btn" id="odSaveDraftBtn" type="button">Save Draft</button>
+            <button class="primary-btn" id="odPublishBtn" type="button">Publish Project →</button>
+          </div>
+        </div>
+        <div id="odError" class="error" role="alert"></div>
+        <div id="odSuccess" class="success-msg" role="status" aria-live="polite"></div>
+      </section>
+      <div class="two-col">
+        <div class="panel"><h3>Owned Marketplace Projects</h3><div id="odProjectsList"></div></div>
+        <div class="panel"><h3>My Clarification Workflows</h3><div id="odWorkflowList"></div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Milestone &amp; Sandbox Payment Records</h3><span class="tag warn" id="odGwStatus">SANDBOX CHECK</span></div>
+        <div id="odTransactionsList"></div>
       </div>
     </div>
 
@@ -796,7 +888,7 @@
   </div>
 </div>
 
-<!-- Individual Role Login / Registration Modal -->
+<!-- Standard Role Login / Registration Modal (Admin has a separate secure modal below) -->
 <div class="modal-backdrop hidden" id="loginModal" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
   <div class="login-card">
     <div class="login-head">
@@ -804,92 +896,142 @@
         <span class="brand-mark">B</span>
         <span>brief<span class="purple">ready</span><small>MARKETPLACE ACCESS</small></span>
       </div>
-      <button class="va-close" id="closeLoginModalBtn" type="button" aria-label="Close login">✕</button>
+      <div style="display:flex;align-items:center;gap:8px">
+        <select id="modalLangSelect" class="ui-lang-select ui-lang-compact" aria-label="Interface language"></select>
+        <button class="va-close" id="closeLoginModalBtn" type="button" aria-label="Close login">✕</button>
+      </div>
     </div>
 
-    <div class="role-tabs role-tabs-3" role="tablist">
-      <button class="role-tab active" data-auth-role="freelancer" id="roleTabUser" type="button">
-        <strong>Freelancer</strong>
-        <small>User / Team</small>
+    <div class="role-tabs role-tabs-4" role="tablist" aria-label="Account role">
+      <button class="role-tab active" role="tab" aria-selected="true" data-auth-role="user" id="roleTabUser" type="button">
+        <strong data-i18n="auth.role.user">User / Team</strong>
+        <small data-i18n="auth.role.userSub">Analysis &amp; Review</small>
       </button>
-      <button class="role-tab" data-auth-role="client" id="roleTabClient" type="button">
-        <strong>Client</strong>
-        <small>Project Owner</small>
+      <button class="role-tab" role="tab" aria-selected="false" data-auth-role="freelancer" id="roleTabFreelancer" type="button">
+        <strong data-i18n="auth.role.freelancer">Freelancer</strong>
+        <small data-i18n="auth.role.freelancerSub">Proposals &amp; Delivery</small>
       </button>
-      <button class="role-tab" data-auth-role="admin" id="roleTabAdmin" type="button">
-        <strong>Admin</strong>
-        <small>Moderation</small>
+      <button class="role-tab" role="tab" aria-selected="false" data-auth-role="client" id="roleTabClient" type="button">
+        <strong data-i18n="auth.role.client">Client</strong>
+        <small data-i18n="auth.role.clientSub">Shared Briefs</small>
+      </button>
+      <button class="role-tab" role="tab" aria-selected="false" data-auth-role="project_owner" id="roleTabOwner" type="button">
+        <strong data-i18n="auth.role.owner">Project Owner</strong>
+        <small data-i18n="auth.role.ownerSub">Post &amp; Manage</small>
       </button>
     </div>
 
-    <h3 id="loginModalTitle">Sign in as Freelancer / Team User</h3>
-    <p class="muted small" id="loginModalSub">Browse projects, submit proposals, manage milestones, and use all 17 BriefReady tools.</p>
+    <h3 id="loginModalTitle">Sign in to User / Team Workspace</h3>
+    <p class="muted small" id="loginModalSub">Analyze client briefs, track clarification history, and collaborate with your team.</p>
 
-    <div class="auth-mode-toggle">
-      <button class="mode-link active" id="authModeLogin" type="button">Sign In</button>
-      <button class="mode-link" id="authModeRegister" type="button">Create New Account</button>
+    <div class="auth-mode-toggle" role="tablist" aria-label="Authentication mode">
+      <button class="mode-link active" id="authModeLogin" type="button" data-i18n="auth.signInTab">Sign In</button>
+      <button class="mode-link" id="authModeRegister" type="button" data-i18n="auth.registerTab">Create New Account</button>
     </div>
 
-    <form id="authForm">
+    <form id="authForm" novalidate>
       <div class="form-field hidden" id="authNameField">
-        <label for="authFullName">FULL NAME</label>
-        <input id="authFullName" type="text" placeholder="e.g. Karthik Sundar" autocomplete="name">
+        <label for="authFullName" data-i18n="auth.fullName">FULL NAME</label>
+        <input id="authFullName" type="text" placeholder="e.g. Priya Nair" autocomplete="name" aria-describedby="authNameErr">
+        <span class="field-err" id="authNameErr" role="alert"></span>
       </div>
       <div class="form-field">
-        <label for="authEmail">EMAIL ADDRESS</label>
-        <input id="authEmail" type="email" placeholder="name@company.com" required autocomplete="email">
+        <label for="authEmail" data-i18n="auth.email">EMAIL ADDRESS</label>
+        <input id="authEmail" type="email" placeholder="name@company.com" required autocomplete="email" aria-describedby="authEmailErr">
+        <span class="field-err" id="authEmailErr" role="alert"></span>
       </div>
       <div class="form-field">
-        <label for="authPassword">PASSWORD</label>
-        <input id="authPassword" type="password" placeholder="Enter your password" required autocomplete="current-password">
+        <label for="authPassword" data-i18n="auth.password">PASSWORD</label>
+        <div class="pwd-wrap">
+          <input id="authPassword" type="password" placeholder="Enter your password" required autocomplete="current-password" aria-describedby="authPwdErr">
+          <button class="pwd-toggle" id="authPwdToggle" type="button" aria-label="Show password" aria-pressed="false">Show</button>
+        </div>
+        <span class="field-err" id="authPwdErr" role="alert"></span>
       </div>
-      <div id="authError" class="error" role="alert"></div>
-      <div id="authInfo" class="notice hidden" style="margin-top:6px"></div>
-      <button class="primary-btn login-submit" id="authSubmitBtn" type="submit">Sign in <span>→</span></button>
+      <div id="authError" class="error" role="alert" aria-live="assertive"></div>
+      <div id="authInfo" class="notice hidden" role="status" aria-live="polite" style="margin-top:6px"></div>
+      <button class="primary-btn login-submit" id="authSubmitBtn" type="submit">Sign in as User / Team <span>→</span></button>
     </form>
 
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap">
-      <button class="mode-link" id="forgotPwdToggleBtn" type="button">Forgot password?</button>
-      <button class="mode-link" id="resetTokenToggleBtn" type="button">Have a reset token?</button>
+      <button class="mode-link" id="forgotPwdToggleBtn" type="button" data-i18n="auth.forgotPwd">Forgot password?</button>
+      <button class="mode-link" id="resetTokenToggleBtn" type="button" data-i18n="auth.haveResetToken">Have a reset token?</button>
     </div>
 
     <div id="forgotPwdBox" class="hidden" style="margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#110e1c">
-      <label for="forgotEmailInput">RESET PASSWORD EMAIL</label>
+      <label for="forgotEmailInput" data-i18n="auth.resetEmailLabel">RESET PASSWORD EMAIL</label>
       <input id="forgotEmailInput" type="email" placeholder="name@company.com" style="margin-top:4px;width:100%">
-      <button class="btn-sm" id="forgotPwdSubmitBtn" type="button" style="margin-top:8px">Send Reset Link</button>
-      <div id="forgotPwdMsg" class="small muted" style="margin-top:6px"></div>
+      <button class="btn-sm" id="forgotPwdSubmitBtn" type="button" style="margin-top:8px" data-i18n="auth.sendResetLink">Send Reset Link</button>
+      <div id="forgotPwdMsg" class="small muted" role="status" aria-live="polite" style="margin-top:6px"></div>
     </div>
 
     <div id="resetPwdBox" class="hidden" style="margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#110e1c">
-      <label for="resetTokenInput">RESET TOKEN</label>
+      <label for="resetTokenInput" data-i18n="auth.resetTokenLabel">RESET TOKEN</label>
       <input id="resetTokenInput" type="text" placeholder="Paste token from email" style="margin-top:4px;width:100%">
-      <label for="resetNewPwdInput" style="display:block;margin-top:8px">NEW PASSWORD (MIN 8 CHARS)</label>
-      <input id="resetNewPwdInput" type="password" placeholder="Enter new password" style="margin-top:4px;width:100%">
-      <button class="btn-sm" id="resetPwdSubmitBtn" type="button" style="margin-top:8px">Update Password</button>
-      <div id="resetPwdMsg" class="small muted" style="margin-top:6px"></div>
+      <label for="resetNewPwdInput" style="display:block;margin-top:8px" data-i18n="auth.newPwdLabel">NEW PASSWORD (MIN 8 CHARS)</label>
+      <input id="resetNewPwdInput" type="password" placeholder="Enter new password" autocomplete="new-password" style="margin-top:4px;width:100%">
+      <button class="btn-sm" id="resetPwdSubmitBtn" type="button" style="margin-top:8px" data-i18n="auth.updatePwd">Update Password</button>
+      <div id="resetPwdMsg" class="small muted" role="status" aria-live="polite" style="margin-top:6px"></div>
     </div>
 
     <!-- Populated dynamically ONLY when server runs with BRIEFREADY_DEMO_MODE=1 -->
     <div class="demo-creds-box hidden" id="demoCredsBox">
       <div class="demo-creds-head">
-        <span class="eyebrow">DEMO LOGIN CREDENTIALS</span>
+        <span class="eyebrow" data-i18n="auth.demoHeading">DEMO LOGIN CREDENTIALS</span>
         <span class="tag evidence">DEMO MODE</span>
       </div>
-      <p class="muted small demo-creds-sub" id="demoCredsNote">Select an account to autofill the login form, or copy its email and password.</p>
+      <p class="muted small demo-creds-sub" id="demoCredsNote" data-i18n="auth.demoSub">Select an account to autofill the login form, or copy its email and password.</p>
       <div class="demo-cred-grid" id="demoCredGrid"></div>
     </div>
 
     <div class="login-foot">
-      <button class="btn-sm" id="continueGuestBtn" type="button">Browse Open Marketplace (Guest)</button>
+      <button class="btn-sm" id="continueGuestBtn" type="button" data-i18n="auth.guestBtn">Browse Open Marketplace (Guest)</button>
+      <button class="mode-link small" id="modalOpenAdminBtn" type="button" data-i18n="nav.adminLogin">Admin / Moderation Login</button>
     </div>
   </div>
 </div>
 
-<script src="/static/app.js?v=3.5"></script>
+<!-- Separate Secure Admin / Moderation Login Modal (no registration, no demo creds) -->
+<div class="modal-backdrop hidden" id="adminLoginModal" role="dialog" aria-modal="true" aria-labelledby="adminLoginModalTitle">
+  <div class="login-card admin-login-card">
+    <div class="login-head">
+      <div class="brand" style="margin:0">
+        <span class="brand-mark admin-mark">⚑</span>
+        <span>brief<span class="purple">ready</span><small>ADMIN MODERATION</small></span>
+      </div>
+      <button class="va-close" id="closeAdminLoginBtn" type="button" aria-label="Close admin login">✕</button>
+    </div>
+    <span class="tag danger" style="margin-bottom:8px">RESTRICTED ADMINISTRATOR PORTAL</span>
+    <h3 id="adminLoginModalTitle" data-i18n="auth.adminTitle">Admin &amp; Moderation Login</h3>
+    <p class="muted small" data-i18n="auth.adminSub">Restricted portal for platform administrators. Public registration and demo credentials are disabled.</p>
+    <form id="adminAuthForm" novalidate>
+      <div class="form-field">
+        <label for="adminEmail" data-i18n="auth.email">EMAIL ADDRESS</label>
+        <input id="adminEmail" type="email" placeholder="admin@organization.org" required autocomplete="username">
+      </div>
+      <div class="form-field">
+        <label for="adminPassword" data-i18n="auth.password">PASSWORD</label>
+        <div class="pwd-wrap">
+          <input id="adminPassword" type="password" placeholder="Enter admin password" required autocomplete="current-password">
+          <button class="pwd-toggle" id="adminPwdToggle" type="button" aria-label="Show admin password" aria-pressed="false">Show</button>
+        </div>
+      </div>
+      <div id="adminAuthError" class="error" role="alert" aria-live="assertive"></div>
+      <button class="primary-btn login-submit" id="adminSubmitBtn" type="submit" data-i18n="auth.adminSubmit">Sign in as Admin</button>
+    </form>
+    <p class="muted small admin-sec-note" data-i18n="auth.adminNote">Admin accounts can only be provisioned securely via CLI (scripts/create_admin.py).</p>
+    <div class="login-foot">
+      <button class="btn-sm" id="backToStandardLoginBtn" type="button">← Back to Standard Login</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/i18n.js?v=1.0"></script>
+<script src="/static/app.js?v=3.6"></script>
 <script src="/static/voice_core.js?v=3.2"></script>
 <script src="/static/voice_assistant.js?v=3.2"></script>
 <script src="/static/ai_assistant.js?v=3.2"></script>
-<script src="/static/workflow.js?v=3.3"></script>
-<script src="/static/marketplace.js?v=3.2"></script>
+<script src="/static/workflow.js?v=3.4"></script>
+<script src="/static/marketplace.js?v=3.3"></script>
 </body>
 </html>

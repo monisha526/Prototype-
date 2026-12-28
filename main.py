@@ -451,7 +451,7 @@ def api_analyze(
     except AnalysisInputError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     if payload.save_project:
-        client_email = user.email if user.role == "client" else None
+        client_email = user.email if user.role in ("client", "project_owner") else None
         result = save_project_analysis(result, owner_id=user.id, client_email=client_email)
     return result
 

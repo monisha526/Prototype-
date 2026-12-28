@@ -229,6 +229,7 @@ def test_ai_assistant_uses_llm_when_configured_and_falls_back(tmp_path, monkeypa
 
 def test_public_demo_accounts_cold_start_and_no_admin_exposure(tmp_path, monkeypatch):
     from pathlib import Path
+    from services.database import _connect
 
     # Fresh cold-start DB without calling init_db() manually (simulates Vercel /tmp cold start)
     monkeypatch.setenv("BRIEFREADY_DB_PATH", str(tmp_path / "vercel_cold.db"))
@@ -242,95 +243,243 @@ def test_public_demo_accounts_cold_start_and_no_admin_exposure(tmp_path, monkeyp
     assert demo_res.status_code == 200
     demos = demo_res.json()
 
-    # Exactly the 3 requested non-admin demo accounts, never admin
+    # Exactly the 4 non-admin demo accounts matching backend roles, never admin or karthik
     emails = [d["email"] for d in demos]
     assert emails == [
         "user@briefready.demo",
         "freelancer@briefready.demo",
         "client@briefready.demo",
+        "owner@briefready.demo",
     ]
     assert all(d["role"] != "admin" for d in demos)
     assert "admin@briefready.demo" not in str(demos).lower()
     assert "Admin@1234" not in str(demos)
 
-    # Every displayed demo account actually authenticates with UI-matching expected_role
+    # Every demo account authenticates ONLY with its EXACT matching backend role
     for d in demos:
-        expected_tab_role = "freelancer" if d["role"] == "user" else d["role"]
         login_res = client.post(
             "/api/auth/login",
             json={
                 "email": d["email"],
                 "password": d["password"],
-                "expected_role": expected_tab_role,
+                "expected_role": d["role"],
             },
         )
         assert login_res.status_code == 200, f"Demo login failed for {d['email']}: {login_res.text}"
         assert login_res.json()["user"]["email"] == d["email"]
+        assert login_res.json()["user"]["role"] == d["role"]
 
-    # Hardcoded admin demo account and removed Karthik account must NOT be seeded even when demo mode is enabled
-    from services.database import _connect
+    # Strict role mismatch rejection (even between user & freelancer, or client & project_owner!)
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "user@briefready.demo", "password": "User@1234", "expected_role": "freelancer"},
+    ).status_code == 403
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "freelancer@briefready.demo", "password": "Free@1234", "expected_role": "user"},
+    ).status_code == 403
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "client@briefready.demo", "password": "Client@1234", "expected_role": "project_owner"},
+    ).status_code == 403
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "owner@briefready.demo", "password": "Owner@1234", "expected_role": "client"},
+    ).status_code == 403
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "owner@briefready.demo", "password": "Owner@1234", "expected_role": "admin"},
+    ).status_code == 403
 
+    # Seeded DB contains only the 4 public non-admin demo accounts
     with _connect() as conn:
         seeded_emails = sorted(r[0] for r in conn.execute("SELECT email FROM users").fetchall())
     assert seeded_emails == [
         "client@briefready.demo",
         "freelancer@briefready.demo",
+        "owner@briefready.demo",
         "user@briefready.demo",
     ]
     assert "karthik@briefready.demo" not in seeded_emails
 
-    adm_login = client.post(
+    assert client.post(
         "/api/auth/login",
         json={"email": "admin@briefready.demo", "password": "Admin@1234", "expected_role": "admin"},
-    )
-    assert adm_login.status_code == 401
-    karthik_login = client.post(
+    ).status_code == 401
+    assert client.post(
         "/api/auth/login",
         json={"email": "karthik@briefready.demo", "password": "Free@1234", "expected_role": "freelancer"},
-    )
-    assert karthik_login.status_code == 401
+    ).status_code == 401
 
     # Demo mode disabled -> endpoint stays 404 and health reports false
     monkeypatch.delenv("BRIEFREADY_DEMO_MODE", raising=False)
     assert client.get("/api/health").json()["demo_mode"] is False
     assert client.get("/api/auth/demo-accounts").status_code == 404
 
-    # Frontend UI check: heading, autofill/copy controls, non-blocking session restore, and no admin creds leaked
+    # Frontend UI check: 5 dashboards, separate admin login modal, non-blocking restore, i18n, and no admin creds leaked
     root = Path(__file__).resolve().parent.parent
     html = (root / "static" / "index.html").read_text(encoding="utf-8")
     app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+    i18n_js = (root / "static" / "i18n.js").read_text(encoding="utf-8")
     assert "DEMO LOGIN CREDENTIALS" in html
-    assert "app.js?v=3.5" in html
+    assert "app.js?v=3.6" in html
+    assert "i18n.js?v=1.0" in html
+    for dom_id in (
+        "viewTeamDash",
+        "viewFreelancerDash",
+        "viewClientDash",
+        "viewOwnerDash",
+        "viewAdminDash",
+        "adminLoginModal",
+        "roleTabUser",
+        "roleTabFreelancer",
+        "roleTabClient",
+        "roleTabOwner",
+        "uiLangSelect",
+    ):
+        assert f'id="{dom_id}"' in html, f"Missing UI element: {dom_id}"
     assert "Autofill" in app_js
     assert "Copy Email" in app_js
     assert "Copy Password" in app_js
     assert "initApp().then(() => handleEmailActionTokensOnLoad())" not in app_js
     assert ".finally(() => restoreSessionOnLoad())" in app_js
+    assert "d.role === \"user\" ? \"freelancer\"" not in app_js
+    assert "function dashboardForRole" in app_js
     assert "admin@briefready.demo" not in html.lower()
     assert "admin@briefready.demo" not in app_js.lower()
     assert "Admin@1234" not in html
     assert "Admin@1234" not in app_js
+    # Localization coverage: English, Tamil, Hindi, Spanish, French
+    for lang_key in ("en:", "ta:", "hi:", "es:", "fr:"):
+        assert lang_key in i18n_js
+    assert "தமிழ்" in i18n_js
 
 
-def test_direct_login_cold_start_seeds_only_three_demo_accounts(tmp_path, monkeypatch):
-    # Simulates a user submitting login directly after a Vercel cold start before /api/auth/demo-accounts is called
+def test_direct_login_cold_start_seeds_only_four_non_admin_demo_accounts(tmp_path, monkeypatch):
+    from services.database import _connect
+
     monkeypatch.setenv("BRIEFREADY_DB_PATH", str(tmp_path / "vercel_direct_login.db"))
     monkeypatch.setenv("BRIEFREADY_DEMO_MODE", "1")
 
     res = client.post(
         "/api/auth/login",
-        json={"email": "user@briefready.demo", "password": "User@1234", "expected_role": "freelancer"},
+        json={"email": "user@briefready.demo", "password": "User@1234", "expected_role": "user"},
     )
     assert res.status_code == 200
     assert res.json()["user"]["email"] == "user@briefready.demo"
     assert res.json()["user"]["role"] == "user"
-
-    from services.database import _connect
 
     with _connect() as conn:
         seeded_emails = sorted(r[0] for r in conn.execute("SELECT email FROM users").fetchall())
     assert seeded_emails == [
         "client@briefready.demo",
         "freelancer@briefready.demo",
+        "owner@briefready.demo",
         "user@briefready.demo",
     ]
+
+
+def test_project_owner_rbac_admin_reg_blocked_and_legacy_db_migration(tmp_path, monkeypatch):
+    import sqlite3
+    from services.auth import create_admin_account, hash_password
+    from services.database import init_db
+
+    db_file = tmp_path / "legacy_upgrade.db"
+    monkeypatch.setenv("BRIEFREADY_DB_PATH", str(db_file))
+    # Simulate a legacy DB without 'project_owner' in users/sessions CHECK constraints
+    with sqlite3.connect(str(db_file)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                full_name TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'admin')),
+                password_hash TEXT NOT NULL,
+                is_suspended INTEGER NOT NULL DEFAULT 0,
+                email_verified INTEGER NOT NULL DEFAULT 0,
+                email_verified_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                token TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'admin')),
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO users VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)",
+            ("usr_legacy_1", "legacy@test.org", "Legacy User", "client", hash_password("Legacy@1234"), "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+        )
+        conn.commit()
+
+    # Migration preserves email_verified=1 and allows project_owner
+    init_db()
+    with sqlite3.connect(str(db_file)) as conn:
+        row = conn.execute("SELECT email_verified FROM users WHERE id='usr_legacy_1'").fetchone()
+    assert row[0] == 1
+
+    # Public registration CANNOT create admin accounts
+    adm_reg = client.post(
+        "/api/auth/register",
+        json={"full_name": "Fake Admin", "email": "fake@admin.test", "password": "Password@123", "role": "admin"},
+    )
+    assert adm_reg.status_code == 403
+
+    # Project Owner can register, create marketplace projects, and create workflows — but NOT access Admin APIs
+    ow_reg = client.post(
+        "/api/auth/register",
+        json={"full_name": "Maya Owner", "email": "maya@owner.test", "password": "Password@123", "role": "project_owner"},
+    )
+    assert ow_reg.status_code == 200
+    assert ow_reg.json()["user"]["role"] == "project_owner"
+    ow_hdr = {"X-Session-Token": ow_reg.json()["token"]}
+
+    mp = client.post(
+        "/api/marketplace/projects",
+        headers=ow_hdr,
+        json={
+            "title": "Owner Portal App",
+            "category": "Web Development",
+            "skills": ["react", "fastapi"],
+            "budget_min": 30000,
+            "budget_max": 60000,
+            "currency": "INR",
+            "timeline_days": 21,
+            "description": "Build a clean SaaS onboarding portal with role-based dashboards and reports.",
+            "publish": True,
+        },
+    )
+    assert mp.status_code == 200
+    wf = client.post(
+        "/api/workflow/drafts",
+        headers=ow_hdr,
+        json={"project_name": "Owner Brief", "details_text": "Need a booking dashboard with Razorpay and admin panel."},
+    )
+    assert wf.status_code == 200
+    wf_dash = client.get("/api/workflow", headers=ow_hdr)
+    assert wf_dash.status_code == 200
+    assert any(w["project_name"] == "Owner Brief" for w in wf_dash.json()["workflows"])
+    assert client.get("/api/admin/dashboard", headers=ow_hdr).status_code == 403
+
+    from pathlib import Path
+    mp_js = (Path(__file__).resolve().parent.parent / "static" / "marketplace.js").read_text(encoding="utf-8")
+    assert "/api/workflow/dashboard" not in mp_js
+
+    # Separate Admin login succeeds ONLY for CLI-provisioned admin with expected_role='admin'
+    create_admin_account("Real Admin", "admin@org.test", "AdminSecret#2026")
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "admin@org.test", "password": "AdminSecret#2026", "expected_role": "user"},
+    ).status_code == 403
+    adm_ok = client.post(
+        "/api/auth/login",
+        json={"email": "admin@org.test", "password": "AdminSecret#2026", "expected_role": "admin"},
+    )
+    assert adm_ok.status_code == 200
+    assert adm_ok.json()["user"]["role"] == "admin"
+    assert client.get("/api/admin/dashboard", headers={"X-Session-Token": adm_ok.json()["token"]}).status_code == 200

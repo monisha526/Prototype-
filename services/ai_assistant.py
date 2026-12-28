@@ -150,7 +150,7 @@ def _build_llm_system_prompt(
             "integrations": [{"name": i.get("name"), "source": i.get("source")} for i in (analysis.get("integrations") or [])[:8]],
             "recommendations": [{"title": r.get("title"), "decision": r.get("decision")} for r in (analysis.get("recommendations") or [])[:6]],
         }
-        if role != "client":
+        if role not in ("client", "project_owner"):
             compact["tone_meter"] = analysis.get("tone_meter")
             compact["scope_creep_risks"] = (analysis.get("scope_creep_risks") or [])[:5]
             compact["guardrail_clauses"] = [{"title": g.get("title")} for g in (analysis.get("guardrail_clauses") or [])[:3]]
@@ -389,7 +389,7 @@ def _local_rule_reply(
     if has_any("budget", "cost", "price", "money", "advance", "deadline", "timeline", "effort", "selavu", "evlo", "பட்ஜெட்", "செலவு"):
         est = _estimate_quote_and_timeline(analysis)
         drivers = budget.get("effort_drivers") or []
-        d_txt = "\n• Hidden effort drivers: " + "; ".join(drivers[:3]) if drivers and role != "client" else ""
+        d_txt = "\n• Hidden effort drivers: " + "; ".join(drivers[:3]) if drivers and role not in ("client", "project_owner") else ""
         return (
             f"Commercials for **{pname}**:\n"
             f"• Stated Budget: **{budget.get('amount', 'To be confirmed')}**\n"
@@ -417,7 +417,7 @@ def _local_rule_reply(
 
     # Scope Creep / Guardrails / Tone
     if has_any("scope creep", "guardrail", "clause", "contract", "agreement", "legal"):
-        if role == "client":
+        if role in ("client", "project_owner"):
             return "Review the **Brief** tab for clear alignment notes covering revisions, milestones, and deliverables.", [
                 AssistantAction(label="Open Brief", action="open_tab", tab_id="tab-brief")
             ]
@@ -431,7 +431,7 @@ def _local_rule_reply(
         ]
 
     if has_any("tone", "communication"):
-        if role == "client":
+        if role in ("client", "project_owner"):
             return "Notes are framed collaboratively to keep expectations aligned before development starts.", []
         return (
             f"Collaboration risk meter: **{str(tone.get('overall_risk_level', 'low')).upper()} ({tone.get('risk_score', 0)}/100)**.",

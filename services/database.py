@@ -58,28 +58,35 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
 def _migrate_role_constraints(conn: sqlite3.Connection) -> None:
     """Safely upgrade legacy users/sessions CHECK constraints to include freelancer & admin."""
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()
-    if row and row["sql"] and "'freelancer'" not in row["sql"]:
+    if row and row["sql"] and "'project_owner'" not in row["sql"]:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        sus_expr = "COALESCE(is_suspended, 0)" if "is_suspended" in cols else "0"
+        ev_expr = "COALESCE(email_verified, 0)" if "email_verified" in cols else "0"
+        eva_expr = "email_verified_at" if "email_verified_at" in cols else "NULL"
         conn.execute("PRAGMA foreign_keys = OFF;")
         conn.executescript(
-            """
+            f"""
             CREATE TABLE users_new (
                 id TEXT PRIMARY KEY,
                 email TEXT UNIQUE NOT NULL,
                 full_name TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'admin')),
+                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'project_owner', 'admin')),
                 password_hash TEXT NOT NULL,
                 is_suspended INTEGER NOT NULL DEFAULT 0,
+                email_verified INTEGER NOT NULL DEFAULT 0,
+                email_verified_at TEXT,
                 created_at TEXT NOT NULL
             );
-            INSERT INTO users_new (id, email, full_name, role, password_hash, is_suspended, created_at)
-                SELECT id, email, full_name, role, password_hash, 0, created_at FROM users;
+            INSERT INTO users_new (id, email, full_name, role, password_hash, is_suspended, email_verified, email_verified_at, created_at)
+                SELECT id, email, full_name, role, password_hash,
+                       {sus_expr}, {ev_expr}, {eva_expr}, created_at FROM users;
             DROP TABLE users;
             ALTER TABLE users_new RENAME TO users;
 
             CREATE TABLE sessions_new (
                 token TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'admin')),
+                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'project_owner', 'admin')),
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -325,7 +332,7 @@ def init_db() -> None:
                 id TEXT PRIMARY KEY,
                 email TEXT UNIQUE NOT NULL,
                 full_name TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'admin')),
+                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'project_owner', 'admin')),
                 password_hash TEXT NOT NULL,
                 is_suspended INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
@@ -334,7 +341,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'admin')),
+                role TEXT NOT NULL CHECK(role IN ('user', 'freelancer', 'client', 'project_owner', 'admin')),
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -380,7 +387,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS workflow_notifications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 workflow_id TEXT NOT NULL,
-                recipient_role TEXT NOT NULL CHECK(recipient_role IN ('user', 'client', 'freelancer', 'admin')),
+                recipient_role TEXT NOT NULL CHECK(recipient_role IN ('user', 'client', 'project_owner', 'freelancer', 'admin')),
                 recipient_email TEXT NOT NULL DEFAULT '',
                 title TEXT NOT NULL,
                 message TEXT NOT NULL,
