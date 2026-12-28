@@ -61,22 +61,6 @@ def seed_marketplace_data() -> None:
                 [{"title": "AWS Certified Developer – Associate", "issuer": "Amazon Web Services", "year": "2024"}],
             ),
             (
-                "usr_demo_free2",
-                "UI/UX Designer & Flutter Mobile App Engineer",
-                "4 years shipping clean mobile apps, responsive web dashboards, and high-conversion Figma design systems.",
-                "Mobile App",
-                ["flutter", "figma", "ui/ux", "firebase", "android", "ios", "delivery tracking", "google maps", "whatsapp api"],
-                4,
-                950.0,
-                "INR",
-                "available",
-                [
-                    {"title": "Hyperlocal Grocery Delivery App", "summary": "Live order updates, driver app, and WhatsApp alerts.", "url": ""},
-                    {"title": "Home Bakery Ordering UI", "summary": "Mobile-first catalog and one-tap UPI checkout flow.", "url": ""},
-                ],
-                [{"title": "Google UX Design Professional Certificate", "issuer": "Google", "year": "2025"}],
-            ),
-            (
                 "usr_demo_team",
                 "AI Automation & Full-Stack Marketplace Architect",
                 "Builds LLM-powered web platforms, FastAPI backends, SQLite/PostgreSQL schemas, and voice assistants.",

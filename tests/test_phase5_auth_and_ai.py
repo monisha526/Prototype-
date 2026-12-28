@@ -225,3 +225,112 @@ def test_ai_assistant_uses_llm_when_configured_and_falls_back(tmp_path, monkeypa
     assert res_fb.is_llm_response is False
     assert "network down" in (res_fb.llm_warning or "")
     assert "BriefReady Assistant" in res_fb.reply
+
+
+def test_public_demo_accounts_cold_start_and_no_admin_exposure(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    # Fresh cold-start DB without calling init_db() manually (simulates Vercel /tmp cold start)
+    monkeypatch.setenv("BRIEFREADY_DB_PATH", str(tmp_path / "vercel_cold.db"))
+    monkeypatch.setenv("BRIEFREADY_DEMO_MODE", "1")
+
+    h = client.get("/api/health")
+    assert h.status_code == 200
+    assert h.json()["demo_mode"] is True
+
+    demo_res = client.get("/api/auth/demo-accounts")
+    assert demo_res.status_code == 200
+    demos = demo_res.json()
+
+    # Exactly the 3 requested non-admin demo accounts, never admin
+    emails = [d["email"] for d in demos]
+    assert emails == [
+        "user@briefready.demo",
+        "freelancer@briefready.demo",
+        "client@briefready.demo",
+    ]
+    assert all(d["role"] != "admin" for d in demos)
+    assert "admin@briefready.demo" not in str(demos).lower()
+    assert "Admin@1234" not in str(demos)
+
+    # Every displayed demo account actually authenticates with UI-matching expected_role
+    for d in demos:
+        expected_tab_role = "freelancer" if d["role"] == "user" else d["role"]
+        login_res = client.post(
+            "/api/auth/login",
+            json={
+                "email": d["email"],
+                "password": d["password"],
+                "expected_role": expected_tab_role,
+            },
+        )
+        assert login_res.status_code == 200, f"Demo login failed for {d['email']}: {login_res.text}"
+        assert login_res.json()["user"]["email"] == d["email"]
+
+    # Hardcoded admin demo account and removed Karthik account must NOT be seeded even when demo mode is enabled
+    from services.database import _connect
+
+    with _connect() as conn:
+        seeded_emails = sorted(r[0] for r in conn.execute("SELECT email FROM users").fetchall())
+    assert seeded_emails == [
+        "client@briefready.demo",
+        "freelancer@briefready.demo",
+        "user@briefready.demo",
+    ]
+    assert "karthik@briefready.demo" not in seeded_emails
+
+    adm_login = client.post(
+        "/api/auth/login",
+        json={"email": "admin@briefready.demo", "password": "Admin@1234", "expected_role": "admin"},
+    )
+    assert adm_login.status_code == 401
+    karthik_login = client.post(
+        "/api/auth/login",
+        json={"email": "karthik@briefready.demo", "password": "Free@1234", "expected_role": "freelancer"},
+    )
+    assert karthik_login.status_code == 401
+
+    # Demo mode disabled -> endpoint stays 404 and health reports false
+    monkeypatch.delenv("BRIEFREADY_DEMO_MODE", raising=False)
+    assert client.get("/api/health").json()["demo_mode"] is False
+    assert client.get("/api/auth/demo-accounts").status_code == 404
+
+    # Frontend UI check: heading, autofill/copy controls, non-blocking session restore, and no admin creds leaked
+    root = Path(__file__).resolve().parent.parent
+    html = (root / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+    assert "DEMO LOGIN CREDENTIALS" in html
+    assert "app.js?v=3.5" in html
+    assert "Autofill" in app_js
+    assert "Copy Email" in app_js
+    assert "Copy Password" in app_js
+    assert "initApp().then(() => handleEmailActionTokensOnLoad())" not in app_js
+    assert ".finally(() => restoreSessionOnLoad())" in app_js
+    assert "admin@briefready.demo" not in html.lower()
+    assert "admin@briefready.demo" not in app_js.lower()
+    assert "Admin@1234" not in html
+    assert "Admin@1234" not in app_js
+
+
+def test_direct_login_cold_start_seeds_only_three_demo_accounts(tmp_path, monkeypatch):
+    # Simulates a user submitting login directly after a Vercel cold start before /api/auth/demo-accounts is called
+    monkeypatch.setenv("BRIEFREADY_DB_PATH", str(tmp_path / "vercel_direct_login.db"))
+    monkeypatch.setenv("BRIEFREADY_DEMO_MODE", "1")
+
+    res = client.post(
+        "/api/auth/login",
+        json={"email": "user@briefready.demo", "password": "User@1234", "expected_role": "freelancer"},
+    )
+    assert res.status_code == 200
+    assert res.json()["user"]["email"] == "user@briefready.demo"
+    assert res.json()["user"]["role"] == "user"
+
+    from services.database import _connect
+
+    with _connect() as conn:
+        seeded_emails = sorted(r[0] for r in conn.execute("SELECT email FROM users").fetchall())
+    assert seeded_emails == [
+        "client@briefready.demo",
+        "freelancer@briefready.demo",
+        "user@briefready.demo",
+    ]

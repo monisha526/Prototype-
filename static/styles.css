@@ -564,15 +564,24 @@ body.role-is-client .user-only{display:none!important}
 .demo-creds-box{
   margin-top:16px;padding-top:13px;border-top:1px solid var(--line);
 }
-.demo-cred-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.demo-cred-btn{
+.demo-creds-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}
+.demo-creds-sub{margin:0 0 9px;line-height:1.4}
+.demo-cred-grid{display:grid;grid-template-columns:1fr;gap:8px}
+.demo-cred-card{
   border:1px solid #322749;background:#120e1e;color:#e9d5ff;border-radius:10px;
-  padding:8px 10px;text-align:left;cursor:pointer;font-family:inherit;font-size:10.5px;
+  padding:9px 11px;display:flex;flex-direction:column;gap:7px;transition:.15s;
 }
-.demo-cred-btn:hover{border-color:#a855f7;background:#1e1530}
-.demo-cred-btn strong{display:block;font-size:11.5px;color:#fff}
-.demo-cred-btn span{display:block;color:#a5b4fc;margin:2px 0}
-.demo-cred-btn code{color:#86efac;font-size:10px}
+.demo-cred-card:hover{border-color:#a855f7;background:#181129}
+.demo-cred-info strong{display:block;font-size:12px;color:#fff;margin-bottom:3px}
+.demo-cred-row{display:flex;align-items:center;gap:7px;font-size:11px;margin-top:2px;flex-wrap:wrap}
+.demo-cred-lbl{color:#9b94ad;min-width:56px;font-size:10px;text-transform:uppercase;letter-spacing:.7px;font-weight:700}
+.demo-cred-email{color:#a5b4fc;font-size:11px;word-break:break-all}
+.demo-cred-pass{color:#86efac;font-size:11px}
+.demo-cred-actions{display:flex;gap:6px;flex-wrap:wrap}
+.demo-cred-actions .demo-autofill-btn{
+  border-color:#7e22ce;background:#2a1746;color:#f3e8ff;
+}
+.demo-cred-actions .demo-autofill-btn:hover{border-color:#c084fc;background:#3a1f61}
 .login-foot{margin-top:12px;text-align:center}
 
 @media(max-width:720px){

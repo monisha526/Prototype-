@@ -327,6 +327,8 @@ def health() -> HealthResponse:
 def api_demo_accounts() -> List[Dict[str, str]]:
     if not is_demo_mode():
         raise HTTPException(status_code=404, detail="Demo mode is disabled.")
+    # Ensure schema & demo accounts exist on serverless cold starts (e.g. Vercel /tmp DB)
+    init_db()
     return list_demo_accounts_public()
 
 

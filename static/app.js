@@ -195,14 +195,17 @@ $("saveTokenBtn").addEventListener("click", () => {
 /* ---------- Startup: Health + Presets ---------- */
 
 async function initApp() {
+  let demoAccountsPromise = Promise.resolve();
   try {
-    const h = await fetch("/api/health").then((r) => r.json());
+    const resp = await fetch("/api/health");
+    if (!resp.ok) throw new Error(`Health check returned ${resp.status}`);
+    const h = await resp.json();
     if (h.auth_required) {
       $("authBar").classList.remove("hidden");
       if (getApiToken()) $("apiTokenInput").value = getApiToken();
     }
     const isLlm = Boolean(h.llm_configured);
-    await loadDemoAccountsIfEnabled(Boolean(h.demo_mode));
+    demoAccountsPromise = loadDemoAccountsIfEnabled(Boolean(h.demo_mode));
     $("modeBanner").classList.toggle("llm", isLlm);
     $("modeDot").classList.toggle("warn", !isLlm);
     if (isLlm) {
@@ -219,42 +222,77 @@ async function initApp() {
     console.warn("Health check failed:", e);
   }
 
-  try {
-    presets = await fetch("/api/presets").then((r) => r.json());
-    renderPresets();
-  } catch (e) {
-    console.warn("Preset load failed:", e);
-  }
+  const presetsPromise = fetch("/api/presets")
+    .then((r) => {
+      if (!r.ok) throw new Error(`Presets returned ${r.status}`);
+      return r.json();
+    })
+    .then((data) => {
+      presets = data;
+      renderPresets();
+    })
+    .catch((e) => {
+      console.warn("Preset load failed:", e);
+    });
+
+  await Promise.allSettled([demoAccountsPromise, presetsPromise]);
 }
 
 async function loadDemoAccountsIfEnabled(isDemo) {
   const box = $("demoCredsBox");
   const grid = $("demoCredGrid");
+  const note = $("demoCredsNote");
   if (!box || !grid) return;
   if (!isDemo) {
     grid.innerHTML = "";
+    if (note) {
+      note.textContent = "Demo accounts are disabled on this server (set BRIEFREADY_DEMO_MODE=1 in environment variables to enable and seed User / Team, Freelancer, and Client demo accounts).";
+    }
     box.classList.add("hidden");
     return;
   }
   try {
     const res = await fetch("/api/auth/demo-accounts");
     if (!res.ok) {
+      grid.innerHTML = "";
       box.classList.add("hidden");
       return;
     }
-    const demos = await res.json();
-    if (!Array.isArray(demos) || !demos.length) {
+    const rawDemos = await res.json();
+    // Defense-in-depth: never render admin credentials even if an older backend returned them
+    const demos = Array.isArray(rawDemos)
+      ? rawDemos.filter((d) => d && d.role !== "admin" && d.email && d.password)
+      : [];
+    if (!demos.length) {
+      grid.innerHTML = "";
       box.classList.add("hidden");
       return;
+    }
+    if (note) {
+      note.textContent = "Click Autofill to populate the login form, or copy an account's email and password.";
     }
     grid.innerHTML = demos.map((d, idx) => `
-      <button class="demo-cred-btn" type="button" data-demo-idx="${idx}">
-        <strong>${esc(d.label)}</strong>
-        <span>${esc(d.email)}</span>
-        <code>${esc(d.password)}</code>
-      </button>
+      <div class="demo-cred-card" data-demo-idx="${idx}">
+        <div class="demo-cred-info">
+          <strong>${esc(d.label)}</strong>
+          <div class="demo-cred-row">
+            <span class="demo-cred-lbl">Email</span>
+            <code class="demo-cred-email">${esc(d.email)}</code>
+          </div>
+          <div class="demo-cred-row">
+            <span class="demo-cred-lbl">Password</span>
+            <code class="demo-cred-pass">${esc(d.password)}</code>
+          </div>
+        </div>
+        <div class="demo-cred-actions">
+          <button class="btn-sm demo-autofill-btn" type="button" data-demo-idx="${idx}">Autofill</button>
+          <button class="btn-sm demo-copy-email-btn" type="button" data-demo-idx="${idx}">Copy Email</button>
+          <button class="btn-sm demo-copy-pass-btn" type="button" data-demo-idx="${idx}">Copy Password</button>
+        </div>
+      </div>
     `).join("");
-    grid.querySelectorAll(".demo-cred-btn").forEach((btn) => {
+
+    grid.querySelectorAll(".demo-autofill-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const d = demos[Number(btn.dataset.demoIdx)];
         if (!d) return;
@@ -264,10 +302,26 @@ async function loadDemoAccountsIfEnabled(isDemo) {
         $("authEmail").value = d.email;
         $("authPassword").value = d.password;
         $("authError").textContent = "";
+        btn.textContent = "✓ Filled";
+        setTimeout(() => { btn.textContent = "Autofill"; }, 1200);
+        $("authSubmitBtn")?.focus();
+      });
+    });
+    grid.querySelectorAll(".demo-copy-email-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = demos[Number(btn.dataset.demoIdx)];
+        if (d) copyText(d.email, btn, "Copy Email");
+      });
+    });
+    grid.querySelectorAll(".demo-copy-pass-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = demos[Number(btn.dataset.demoIdx)];
+        if (d) copyText(d.password, btn, "Copy Password");
       });
     });
     box.classList.remove("hidden");
   } catch (_) {
+    grid.innerHTML = "";
     box.classList.add("hidden");
   }
 }
@@ -1359,8 +1413,11 @@ async function handleEmailActionTokensOnLoad() {
   }
 }
 
-initApp();
-handleEmailActionTokensOnLoad().then(() => restoreSessionOnLoad());
+// Do not block session restoration on /api/health, demo-account seeding, or /api/presets.
+initApp().catch((e) => console.warn("App initialization failed:", e));
+handleEmailActionTokensOnLoad()
+  .catch((e) => console.warn("Email action token handling failed:", e))
+  .finally(() => restoreSessionOnLoad());
 
 
 

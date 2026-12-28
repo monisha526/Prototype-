@@ -34,10 +34,14 @@ PASSWORD_RESET_TTL_MINUTES = 30
 
 DEMO_ACCOUNT_DEFS = (
     ("usr_demo_team", "user@briefready.demo", "Demo Developer", "user", "User@1234", "User / Team"),
-    ("usr_demo_free", "freelancer@briefready.demo", "Priya Nair", "freelancer", "Free@1234", "Freelancer (Priya)"),
-    ("usr_demo_free2", "karthik@briefready.demo", "Karthik Sundar", "freelancer", "Free@1234", "Freelancer (Karthik)"),
+    ("usr_demo_free", "freelancer@briefready.demo", "Priya Nair", "freelancer", "Free@1234", "Freelancer"),
     ("usr_demo_client", "client@briefready.demo", "Demo Client", "client", "Client@1234", "Client"),
-    ("usr_demo_admin", "admin@briefready.demo", "Platform Admin", "admin", "Admin@1234", "Admin"),
+)
+
+PUBLIC_DEMO_ACCOUNT_EMAILS = (
+    "user@briefready.demo",
+    "freelancer@briefready.demo",
+    "client@briefready.demo",
 )
 
 
@@ -181,32 +185,49 @@ def _send_reset_email(email: str, full_name: str, raw_token: str) -> Dict[str, o
 
 
 def seed_demo_accounts() -> None:
-    """Seed demo accounts ONLY when BRIEFREADY_DEMO_MODE=1."""
+    """Seed non-admin demo accounts ONLY when BRIEFREADY_DEMO_MODE=1."""
     if not is_demo_mode():
         return
-    now = _utc_now()
+    candidates = [d for d in DEMO_ACCOUNT_DEFS if d[3] != "admin"]
+    if not candidates:
+        return
+    placeholders = ",".join("?" for _ in candidates)
     with _connect() as conn:
-        for uid, email, full_name, role, raw_pw, _label in DEMO_ACCOUNT_DEFS:
-            exists = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
-            if not exists:
-                conn.execute(
-                    """
-                    INSERT INTO users (id, email, full_name, role, password_hash, is_suspended, email_verified, email_verified_at, created_at)
-                    VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
-                    """,
-                    (uid, email, full_name, role, hash_password(raw_pw), now, now),
-                )
+        existing_emails = {
+            row["email"]
+            for row in conn.execute(
+                f"SELECT email FROM users WHERE email IN ({placeholders})",
+                [d[1] for d in candidates],
+            ).fetchall()
+        }
+    missing = [d for d in candidates if d[1] not in existing_emails]
+    if not missing:
+        return
+    # Hash passwords outside the SQLite write transaction so concurrent cold-start requests do not stall on locks.
+    now = _utc_now()
+    rows_to_insert = [
+        (uid, email, full_name, role, hash_password(raw_pw), now, now)
+        for uid, email, full_name, role, raw_pw, _label in missing
+    ]
+    with _connect() as conn:
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO users (id, email, full_name, role, password_hash, is_suspended, email_verified, email_verified_at, created_at)
+            VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
+            """,
+            rows_to_insert,
+        )
         conn.commit()
 
 
 def list_demo_accounts_public() -> List[Dict[str, str]]:
-    """Expose demo login presets ONLY when BRIEFREADY_DEMO_MODE=1."""
+    """Expose non-admin demo login presets ONLY when BRIEFREADY_DEMO_MODE=1."""
     if not is_demo_mode():
         return []
     return [
         {"label": label, "email": email, "password": raw_pw, "role": role}
         for _uid, email, _full_name, role, raw_pw, label in DEMO_ACCOUNT_DEFS
-       if role != "admin" and email != "karthik@briefready.demo"
+        if role != "admin" and email in PUBLIC_DEMO_ACCOUNT_EMAILS
     ]
 
 
