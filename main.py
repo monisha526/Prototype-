@@ -83,6 +83,7 @@ from services.database import (
     delete_project,
     get_assistant_history,
     get_brief_version,
+    get_db_backend_info,
     get_project,
     init_db,
     list_projects,
@@ -303,6 +304,7 @@ def health() -> HealthResponse:
     llm_configured = bool(provider and key)
     email_st = get_email_provider_status()
     pay_st = get_payment_gateway_status()
+    db_info = get_db_backend_info()
     return HealthResponse(
         status="ok",
         app="BriefReady",
@@ -318,6 +320,8 @@ def health() -> HealthResponse:
         llm_api_version=get_gemini_api_version() if (llm_configured and provider == "gemini") else None,
         analysis_mode=f"llm:{provider}" if llm_configured else "heuristic_fallback",
         assistant_mode=f"llm:{provider}" if llm_configured else "briefready_local_ai",
+        db_backend=str(db_info["backend"]),
+        db_pooled=bool(db_info["pooled"]),
     )
 
 

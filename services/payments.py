@@ -493,10 +493,17 @@ def handle_razorpay_webhook(raw_body: bytes, signature_header: str, event_id: st
                 )
                 updated_tx_id = tx["id"]
 
-        conn.execute(
-            "INSERT INTO webhook_events (event_id, gateway, event_type, processed_at) VALUES (?, 'razorpay', ?, ?)",
+        ev_cur = conn.execute(
+            """
+            INSERT INTO webhook_events (event_id, gateway, event_type, processed_at)
+            VALUES (?, 'razorpay', ?, ?)
+            ON CONFLICT(event_id) DO NOTHING
+            """,
             (dedupe_id, event_type or "unknown", now),
         )
+        if ev_cur.rowcount == 0:
+            conn.rollback()
+            return {"ok": True, "duplicate": True, "event_id": dedupe_id}
         conn.commit()
 
     return {"ok": True, "duplicate": False, "event_type": event_type, "transaction_id": updated_tx_id}

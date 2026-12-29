@@ -89,6 +89,7 @@ def seed_marketplace_data() -> None:
                         hourly_rate, currency, availability, portfolio_json, certificates_json,
                         rating_avg, completed_count, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+                    ON CONFLICT(user_id) DO NOTHING
                     """,
                     (
                         uid, headline, bio, cat, json.dumps(skills), exp, rate, curr,
@@ -135,6 +136,7 @@ def seed_marketplace_data() -> None:
                         budget_min, budget_max, currency, timeline_days, status,
                         analysis_json, attachments_json, is_sample, created_at, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '[]', 1, ?, ?)
+                    ON CONFLICT(id) DO NOTHING
                     """,
                     (pid, cid, title, cat, json.dumps(skills), desc, bmin, bmax, curr, days, status, now, now),
                 )
@@ -549,14 +551,18 @@ def submit_proposal(project_id: str, user: UserProfile, cover_letter: str, quote
             raise MarketplaceError(409, "You have already submitted a proposal for this project.")
 
         pr_id = f"prp_{uuid.uuid4().hex[:10]}"
-        conn.execute(
+        ins_row = conn.execute(
             """
             INSERT INTO proposals (
                 id, project_id, freelancer_id, cover_letter, quote_amount, currency, delivery_days, status, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?)
+            ON CONFLICT(project_id, freelancer_id) DO NOTHING
+            RETURNING id
             """,
             (pr_id, project_id, user.id, clean_cover, float(quote_amount), currency.upper(), max(1, int(delivery_days)), now, now),
-        )
+        ).fetchone()
+        if not ins_row:
+            raise MarketplaceError(409, "You have already submitted a proposal for this project.")
         _notify(
             conn,
             proj["client_id"],

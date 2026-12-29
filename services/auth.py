@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from schemas import AuthResponse, UserProfile, UserRole
-from services.database import _connect, _utc_now
+from services.database import _connect, _utc_now, is_integrity_error
 from services.email_service import get_public_base_url, send_email
 
 PBKDF2_ITERATIONS = 600_000
@@ -214,8 +214,9 @@ def seed_demo_accounts() -> None:
     with _connect() as conn:
         conn.executemany(
             """
-            INSERT OR IGNORE INTO users (id, email, full_name, role, password_hash, is_suspended, email_verified, email_verified_at, created_at)
+            INSERT INTO users (id, email, full_name, role, password_hash, is_suspended, email_verified, email_verified_at, created_at)
             VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
+            ON CONFLICT DO NOTHING
             """,
             rows_to_insert,
         )
@@ -312,29 +313,38 @@ def register_user(full_name: str, email: str, password: str, role: UserRole) -> 
 
     user_id = f"usr_{uuid.uuid4().hex[:12]}"
     now = _utc_now()
-    with _connect() as conn:
-        existing = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
-        if existing:
-            raise AuthError(409, "An account with this email already exists. Please sign in instead.")
+    pw_hash = hash_password(password)
+    try:
+        with _connect() as conn:
+            existing = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if existing:
+                raise AuthError(409, "An account with this email already exists. Please sign in instead.")
 
-        conn.execute(
-            """
-            INSERT INTO users (id, email, full_name, role, password_hash, is_suspended, email_verified, email_verified_at, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, 0, NULL, ?)
-            """,
-            (user_id, norm_email, clean_name, role, hash_password(password), now),
-        )
-        if role in ("freelancer", "user"):
             conn.execute(
                 """
-                INSERT OR IGNORE INTO freelancer_profiles (user_id, headline, bio, category, skills_json, updated_at)
-                VALUES (?, ?, '', 'Web Development', '[]', ?)
+                INSERT INTO users (id, email, full_name, role, password_hash, is_suspended, email_verified, email_verified_at, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, 0, NULL, ?)
                 """,
-                (user_id, f"{clean_name} — Freelance Specialist", now),
+                (user_id, norm_email, clean_name, role, pw_hash, now),
             )
-        verify_tok = _create_email_token(conn, user_id, "verify_email", EMAIL_VERIFY_TTL_MINUTES)
-        auth = _create_session(conn, user_id, role)
-        conn.commit()
+            if role in ("freelancer", "user"):
+                conn.execute(
+                    """
+                    INSERT INTO freelancer_profiles (user_id, headline, bio, category, skills_json, updated_at)
+                    VALUES (?, ?, '', 'Web Development', '[]', ?)
+                    ON CONFLICT(user_id) DO NOTHING
+                    """,
+                    (user_id, f"{clean_name} — Freelance Specialist", now),
+                )
+            verify_tok = _create_email_token(conn, user_id, "verify_email", EMAIL_VERIFY_TTL_MINUTES)
+            auth = _create_session(conn, user_id, role)
+            conn.commit()
+    except Exception as exc:
+        if isinstance(exc, AuthError):
+            raise
+        if is_integrity_error(exc):
+            raise AuthError(409, "An account with this email already exists. Please sign in instead.") from exc
+        raise
     _send_verification_email(norm_email, clean_name, verify_tok)
     return auth
 
@@ -564,6 +574,9 @@ def get_user_by_token(token: Optional[str]) -> Optional[UserProfile]:
 def revoke_session(token: Optional[str]) -> bool:
     if not token:
         return False
+    from services.database import init_db
+
+    init_db()
     with _connect() as conn:
         cur = conn.execute("DELETE FROM sessions WHERE token = ?", (token.strip(),))
         conn.commit()

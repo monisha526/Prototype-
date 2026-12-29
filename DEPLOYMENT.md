@@ -95,21 +95,46 @@ In Razorpay Dashboard (**Test Mode → Webhooks**):
 
 ---
 
-## 4. SQLite → PostgreSQL Migration Plan (Proposal — Not Yet Applied)
+## 4. Neon PostgreSQL Support (Vercel Production & Multi-Worker)
 
-BriefReady currently stays on **SQLite** as requested. When you are ready for concurrent multi-worker traffic, managed backups, or cloud hosting (RDS / Cloud SQL / Neon / Supabase):
+BriefReady supports **both** persistence backends seamlessly:
+- **PostgreSQL (Neon / managed Postgres):** Automatically enabled when `DATABASE_URL` is set (and `BRIEFREADY_DB_PATH` is not overriding it). Uses `psycopg[binary,pool]` with `prepare_threshold=None` for Neon PgBouncer transaction pooling, `sslmode=require`, `min_size=0` / `max_size=4` serverless-safe pool bounds, and advisory-locked idempotent schema initialization (`DATABASE_URL_UNPOOLED` preferred for DDL).
+- **SQLite (local Windows/macOS/Linux dev & tests):** Automatically used when `BRIEFREADY_DB_PATH` is set or `DATABASE_URL` is absent.
 
-1. **Choose driver + ORM/migration stack**: Add `psycopg[binary]>=3.2`, `SQLAlchemy>=2.0`, and `alembic>=1.14` to `requirements.txt`.
-2. **Database connection factory**: Update `services/database.py` to branch on `DATABASE_URL`:
-   - Convert SQLite `?` placeholders → `%s` (or SQLAlchemy bound parameters `:name`).
-   - Replace `PRAGMA foreign_keys = ON` and `sqlite_master` checks with Alembic migrations.
-   - Replace `INTEGER PRIMARY KEY AUTOINCREMENT` with `SERIAL` / `BIGSERIAL` (or SQLAlchemy `Identity`).
-   - Convert `INSERT OR IGNORE` / `ON CONFLICT(...) DO UPDATE` to PostgreSQL syntax (`INSERT ... ON CONFLICT DO NOTHING` / `DO UPDATE`).
-   - Store timestamps as `TIMESTAMPTZ` and JSON payloads as `JSONB` (enables indexing on skills/analysis fields).
-3. **One-time data copy script**:
-   - Export all tables from `briefready.db` in FK order (`users`, `sessions`, `email_tokens`, `projects`, `requirements`, `decisions`, `brief_versions`, `assistant_messages`, `client_workflows`, `workflow_notifications`, `freelancer_profiles`, `marketplace_projects`, `proposals`, `milestones`, `payment_transactions`, `webhook_events`, `conversations`, `chat_messages`, `reviews`, `reports_disputes`, `uploaded_files`, `platform_notifications`).
-   - Load into PostgreSQL inside a transaction and verify row counts match.
-4. **Object storage for uploads**: Move `/data/uploads` to S3 / GCS / Cloudflare R2 with server-authorized streaming or short-lived signed URLs.
-5. **Backups & rollout**: Take a snapshot of `briefready.db` before cutover, run the full pytest security suite against a test PostgreSQL instance, then flip `DATABASE_URL` in production.
+> **Never modify `DATABASE_URL` or run migrations automatically from application startup.**
+> `init_db()` only executes idempotent `CREATE TABLE IF NOT EXISTS`, additive `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, and `CREATE INDEX IF NOT EXISTS`. Existing rows, passwords, and admin accounts are never overwritten.
 
-Let me know when you want me to implement this PostgreSQL migration.
+### Safe Backup Procedure (Before Any Production Cutover)
+1. **Neon branch / snapshot backup:** In the Neon Console, create a named branch or restore point from `main` before deploying or migrating (e.g. `backup-before-pg-auth-cutover`).
+2. **Optional SQL export (`pg_dump`):** Using `DATABASE_URL_UNPOOLED` locally (never paste secrets into git/chat):
+   ```bash
+   pg_dump "$DATABASE_URL_UNPOOLED" --format=custom --file="briefready_neon_backup_$(date +%Y%m%d).dump"
+   ```
+3. **If migrating an existing SQLite file:** Make a read-only copy first:
+   ```bash
+   cp /path/to/briefready.db /path/to/briefready_backup_$(date +%Y%m%d).db
+   ```
+
+### Exact Manual Production Steps
+1. Verify Vercel Production already has `DATABASE_URL` (pooled Neon URL) and `DATABASE_URL_UNPOOLED` (direct Neon URL). Do **not** set `BRIEFREADY_DB_PATH` in Vercel Production.
+2. *(Optional, only if you have existing local SQLite data to copy into Neon)*:
+   ```bash
+   # Preview row counts without writing anything
+   python scripts/migrate_sqlite_to_postgres.py --source briefready_backup.db --dry-run
+
+   # Execute idempotent copy (ON CONFLICT DO NOTHING — never overwrites existing rows)
+   python scripts/migrate_sqlite_to_postgres.py --source briefready_backup.db --confirm-migrate
+   ```
+3. Deploy the updated branch to Vercel (manually after review).
+4. Verify backend selection (no secrets exposed):
+   ```bash
+   curl -s https://prototype-genfahh.vercel.app/api/health
+   # Confirm response includes: "db_backend": "postgresql", "db_pooled": true
+   ```
+5. Provision an Admin account against Neon if none exists yet:
+   ```bash
+   python scripts/create_admin.py --email admin@yourdomain.com --name "Platform Admin"
+   ```
+6. Verify login and session persistence against production:
+   - Sign in via `POST /api/auth/login` (or the UI) and confirm `GET /api/auth/me` returns HTTP `200` with the user profile across repeated refreshes.
+   - Check Vercel logs to ensure zero database connection errors or secret leakage.

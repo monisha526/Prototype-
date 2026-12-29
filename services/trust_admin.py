@@ -29,15 +29,16 @@ def create_review(project_id: str, reviewer: UserProfile, rating: int, comment: 
 
         rid = f"rev_{uuid.uuid4().hex[:10]}"
         now = _utc_now()
-        try:
-            conn.execute(
-                """
-                INSERT INTO reviews (id, project_id, reviewer_id, reviewee_id, reviewer_role, rating, comment, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (rid, project_id, reviewer.id, reviewee_id, reviewer.role, int(rating), (comment or "").strip()[:1500], now),
-            )
-        except Exception:
+        row = conn.execute(
+            """
+            INSERT INTO reviews (id, project_id, reviewer_id, reviewee_id, reviewer_role, rating, comment, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id, reviewer_id) DO NOTHING
+            RETURNING id
+            """,
+            (rid, project_id, reviewer.id, reviewee_id, reviewer.role, int(rating), (comment or "").strip()[:1500], now),
+        ).fetchone()
+        if not row:
             raise MarketplaceError(409, "You have already reviewed this project.")
 
         avg_row = conn.execute("SELECT AVG(rating) AS avg_r FROM reviews WHERE reviewee_id = ?", (reviewee_id,)).fetchone()

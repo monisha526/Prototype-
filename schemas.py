@@ -436,6 +436,8 @@ class HealthResponse(BaseModel):
     llm_api_version: Optional[str] = None
     analysis_mode: str = "heuristic_fallback"
     assistant_mode: str = "briefready_local_ai"
+    db_backend: str = "sqlite"
+    db_pooled: bool = False
 
 
 # ---------- Individual User & Client Auth ----------

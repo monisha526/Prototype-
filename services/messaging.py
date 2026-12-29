@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Set
 from fastapi import WebSocket
 
 from schemas import UserProfile
-from services.database import _connect, _utc_now, init_db
+from services.database import _connect, _utc_now, init_db, insert_returning_id
 from services.marketplace import MarketplaceError, _notify
 
 
@@ -219,7 +219,8 @@ def save_message(
         conv = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
         if not conv:
             raise MarketplaceError(404, "Conversation not found.")
-        cur = conn.execute(
+        msg_id = insert_returning_id(
+            conn,
             """
             INSERT INTO chat_messages (
                 conversation_id, sender_id, body, attachment_file_id, attachment_name, is_read, created_at
@@ -227,7 +228,6 @@ def save_message(
             """,
             (conversation_id, sender.id, clean, clean_file_id, safe_att_name, now),
         )
-        msg_id = int(cur.lastrowid)
         conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
         recipient = conv["freelancer_id"] if sender.id == conv["client_id"] else conv["client_id"]
         _notify(
