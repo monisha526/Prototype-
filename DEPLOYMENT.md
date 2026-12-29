@@ -138,3 +138,12 @@ BriefReady supports **both** persistence backends seamlessly:
 6. Verify login and session persistence against production:
    - Sign in via `POST /api/auth/login` (or the UI) and confirm `GET /api/auth/me` returns HTTP `200` with the user profile across repeated refreshes.
    - Check Vercel logs to ensure zero database connection errors or secret leakage.
+
+### Persistent Attachment Storage on Vercel (Fixes Read-Only `/var/task/uploads` 500 Error)
+Vercel's serverless filesystem (`/var/task`) is read-only. BriefReady never falls back to `/tmp` on Vercel and selects persistent storage automatically:
+1. **Vercel Blob (`vercel_blob`):** If `BLOB_READ_WRITE_TOKEN` is set in Vercel env vars, uploads are stored in Vercel Blob and served through `/api/files/{file_id}` behind authentication and authorization checks.
+2. **Neon PostgreSQL (`postgres`):** If `BLOB_READ_WRITE_TOKEN` is not set and `DATABASE_URL` is configured, uploads are stored atomically in the `uploaded_file_blobs` table (`BYTEA`) alongside `uploaded_files` metadata — persistent across all serverless instances with zero extra vendor setup.
+3. **Unconfigured production guard:** If running on Vercel without either `BLOB_READ_WRITE_TOKEN` or `DATABASE_URL`, upload routes fail cleanly with HTTP `503` instead of crashing with `OSError: Read-only file system`.
+4. **Local development & tests (`local`):** Continues using `BRIEFREADY_UPLOAD_DIR` (or `./uploads`). Existing local attachments remain accessible.
+5. **Size limit note:** Vercel Serverless Functions enforce a **4.5 MB** request body limit; keep `BRIEFREADY_MAX_UPLOAD_BYTES` at or below `4194304` (4 MB) on Vercel if you want graceful app-level HTTP `413` responses before Vercel's edge rejects larger payloads.
+6. Verify via `curl -s https://prototype-beige-six-32.vercel.app/api/health` — confirm `"storage_configured": true` and `"storage_backend"` is `"postgres"` or `"vercel_blob"`.

@@ -163,7 +163,8 @@ def inspect_env_file_safely(env_path: Optional[Path] = None) -> Dict[str, Any]:
             placeholder_keys.append(name)
 
     warnings: List[str] = []
-    if not exists:
+    is_serverless = bool((os.getenv("VERCEL") or "").strip() or (os.getenv("VERCEL_ENV") or "").strip())
+    if not exists and not is_serverless:
         if txt_detected:
             warnings.append(
                 f"Found '{txt_sibling.name}' instead of '.env' in the project root! "

@@ -301,6 +301,14 @@ async function initApp() {
       if (getApiToken()) $("apiTokenInput").value = getApiToken();
     }
     const isLlm = Boolean(h.llm_configured);
+    window.__briefreadyWsSupported = h.websocket_supported !== false;
+    window.__briefreadyDbLabel = h.db_backend === "postgresql" ? "Neon PostgreSQL" : "SQLite";
+    const dbBadge = $("historyDbBadge");
+    if (dbBadge) {
+      dbBadge.textContent = h.db_backend === "postgresql"
+        ? "NEON POSTGRESQL PERSISTENCE"
+        : "SQLITE PERSISTENCE";
+    }
     demoAccountsPromise = loadDemoAccountsIfEnabled(Boolean(h.demo_mode));
     $("modeBanner").classList.toggle("llm", isLlm);
     $("modeDot").classList.toggle("warn", !isLlm);
@@ -980,7 +988,7 @@ $("saveVersionBtn").addEventListener("click", async () => {
       body: JSON.stringify({ content, note }),
     });
     if ($("versionNoteInput")) $("versionNoteInput").value = "";
-    $("briefMsg").textContent = `✓ Saved brief version v${saved.version_number} to SQLite.`;
+    $("briefMsg").textContent = `✓ Saved brief version v${saved.version_number} to ${window.__briefreadyDbLabel || "database"}.`;
     loadBriefVersions(currentAnalysis.project_id);
   } catch (err) {
     $("briefMsg").textContent = err.message;
@@ -1629,6 +1637,7 @@ $("authForm")?.addEventListener("submit", async (e) => {
       throw new Error(data.detail || `Authentication failed (HTTP ${res.status}).`);
     }
     setSessionToken(data.token);
+    setLastRole(data.user.role);
     sessionStorage.removeItem("briefready_guest_dismissed");
     applyUserRoleUI(data.user);
     closeAuthModals();
@@ -1670,6 +1679,7 @@ $("adminAuthForm")?.addEventListener("submit", async (e) => {
       throw new Error("Administrator role required.");
     }
     setSessionToken(data.token);
+    setLastRole(data.user.role);
     sessionStorage.removeItem("briefready_guest_dismissed");
     applyUserRoleUI(data.user);
     closeAuthModals();

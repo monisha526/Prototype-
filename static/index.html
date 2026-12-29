@@ -151,7 +151,7 @@
         <div class="mini-card">
           <div class="mini-top"><span>PROPOSAL COVERAGE</span><span class="live">● LIVE</span></div>
           <div class="mini-number">17<span> features</span></div>
-          <p>Client evidence · Risk analysis · Multilingual · SQLite history</p>
+          <p>Client evidence · Risk analysis · Multilingual · Persistent history</p>
           <div class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
           <div class="mini-foot"><span>Human approval required before sharing</span><span>✦</span></div>
         </div>
@@ -174,7 +174,7 @@
             <label for="projectName">PROJECT NAME</label>
             <input id="projectName" value="E-commerce Marketplace MVP" placeholder="e.g. Clinic Appointment Portal">
           </div>
-          <label class="checkbox-inline" title="Saves analysis, decisions, and brief versions to SQLite">
+          <label class="checkbox-inline" title="Saves analysis, decisions, and brief versions to the database">
             <input type="checkbox" id="saveToHistory" checked>
             Save to Project History
           </label>
@@ -460,7 +460,7 @@
             <textarea id="briefOutput" class="brief-box"></textarea>
             <div id="briefMsg" class="success-msg"></div>
             <div class="eyebrow" style="margin:14px 0 8px">BRIEF VERSION HISTORY</div>
-            <div id="versionHistory"><p class="muted small">Save the project to SQLite to record multiple versions.</p></div>
+            <div id="versionHistory"><p class="muted small">Save the project to Project History to record multiple versions.</p></div>
           </div>
 
           <div class="panel">
@@ -481,11 +481,11 @@
       </section>
     </div>
 
-    <!-- View: SQLite Project History -->
+    <!-- View: Persistent Project History -->
     <div id="viewHistory" class="hidden">
       <header class="topbar">
         <div>
-          <div class="eyebrow">SQLITE PERSISTENCE</div>
+          <div class="eyebrow" id="historyDbBadge">DATABASE PERSISTENCE</div>
           <h1 id="historyTitle">Project <span class="gradient">History.</span></h1>
           <p class="muted" id="historySub">Stored with parameterised SQL and cascade deletes across requirements, decisions, and brief versions.</p>
         </div>

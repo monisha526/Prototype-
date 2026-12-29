@@ -66,6 +66,7 @@ MIGRATION_TABLE_ORDER: Tuple[str, ...] = (
     "reviews",
     "reports_disputes",
     "uploaded_files",
+    "uploaded_file_blobs",
     "platform_notifications",
 )
 
@@ -743,7 +744,17 @@ def _ensure_marketplace_tables(conn: sqlite3.Connection) -> None:
             stored_name TEXT NOT NULL,
             file_ext TEXT NOT NULL,
             size_bytes INTEGER NOT NULL,
+            storage_backend TEXT NOT NULL DEFAULT 'local',
+            storage_key TEXT,
             created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS uploaded_file_blobs (
+            file_id TEXT PRIMARY KEY,
+            content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+            data BLOB NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (file_id) REFERENCES uploaded_files(id) ON DELETE CASCADE
         );
 
         CREATE TABLE IF NOT EXISTS platform_notifications (
@@ -1063,6 +1074,16 @@ _POSTGRES_DDL_STATEMENTS: Tuple[str, ...] = (
         stored_name TEXT NOT NULL,
         file_ext TEXT NOT NULL,
         size_bytes INTEGER NOT NULL,
+        storage_backend TEXT NOT NULL DEFAULT 'local',
+        storage_key TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS uploaded_file_blobs (
+        file_id TEXT PRIMARY KEY REFERENCES uploaded_files(id) ON DELETE CASCADE,
+        content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+        data BYTEA NOT NULL,
         created_at TEXT NOT NULL
     )
     """,
@@ -1088,6 +1109,8 @@ _POSTGRES_DDL_STATEMENTS: Tuple[str, ...] = (
     "ALTER TABLE client_workflows ADD COLUMN IF NOT EXISTS clarification_history_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS gateway_payment_id TEXT",
     "ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS verified_at TEXT",
+    "ALTER TABLE uploaded_files ADD COLUMN IF NOT EXISTS storage_backend TEXT NOT NULL DEFAULT 'local'",
+    "ALTER TABLE uploaded_files ADD COLUMN IF NOT EXISTS storage_key TEXT",
     # Performance indexes for auth & dashboard hot paths
     "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)",
@@ -1247,6 +1270,8 @@ def _init_sqlite_db() -> None:
         _ensure_marketplace_tables(conn)
         _ensure_column(conn, "payment_transactions", "gateway_payment_id", "TEXT")
         _ensure_column(conn, "payment_transactions", "verified_at", "TEXT")
+        _ensure_column(conn, "uploaded_files", "storage_backend", "TEXT NOT NULL DEFAULT 'local'")
+        _ensure_column(conn, "uploaded_files", "storage_key", "TEXT")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS email_tokens (

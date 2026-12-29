@@ -305,6 +305,9 @@ def health() -> HealthResponse:
     email_st = get_email_provider_status()
     pay_st = get_payment_gateway_status()
     db_info = get_db_backend_info()
+    from services.uploads import get_storage_info
+
+    st_info = get_storage_info()
     return HealthResponse(
         status="ok",
         app="BriefReady",
@@ -322,6 +325,9 @@ def health() -> HealthResponse:
         assistant_mode=f"llm:{provider}" if llm_configured else "briefready_local_ai",
         db_backend=str(db_info["backend"]),
         db_pooled=bool(db_info["pooled"]),
+        storage_backend=str(st_info["storage_backend"]),
+        storage_configured=bool(st_info["storage_configured"]),
+        websocket_supported=not bool((os.getenv("VERCEL") or "").strip() or (os.getenv("VERCEL_ENV") or "").strip()),
     )
 
 
@@ -429,7 +435,9 @@ async def extract_file(
     user: UserProfile = Depends(require_authenticated_user),
 ) -> ExtractResponse:
     enforce_rate_limit("extract", f"{user.id}:{client_ip(request)}", max_requests=20, window_seconds=60)
-    content = await file.read()
+    from services.extractor import MAX_FILE_SIZE_BYTES
+
+    content = await file.read(MAX_FILE_SIZE_BYTES + 1)
     filename = file.filename or "uploaded_file"
     try:
         file_type, text = extract_document_text(filename, content)
