@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -18,7 +20,9 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+
+logger = logging.getLogger(__name__)
 
 from schemas import RazorpayVerifyRequest, UserProfile
 from services.ai_assistant import draft_marketplace_message, generate_followup_questions
@@ -81,7 +85,10 @@ from services.uploads import (
     UploadError,
     can_access_file,
     can_upload_to_context,
+    delete_uploaded_file,
     get_file_record,
+    get_max_upload_bytes,
+    read_uploaded_file,
     resolve_uploaded_file,
     save_uploaded_file,
 )
@@ -145,13 +152,31 @@ def _require_user(
 
 # ---------- AI Diagnostics, Follow-up Questions & Message Drafting (auth + rate limit) ----------
 
+def _sanitize_ai_diagnostics(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Never expose server filesystem paths in production or Vercel API responses."""
+    is_prod_or_vercel = (
+        (_os.getenv("BRIEFREADY_ENV") or "").strip().lower() == "production"
+        or bool((_os.getenv("VERCEL") or "").strip() or (_os.getenv("VERCEL_ENV") or "").strip())
+    )
+    if not is_prod_or_vercel:
+        return payload
+    out = dict(payload)
+    diag = out.get("diagnostics")
+    if isinstance(diag, dict):
+        safe_diag = dict(diag)
+        safe_diag.pop("project_root", None)
+        safe_diag.pop("dotenv_path", None)
+        out["diagnostics"] = safe_diag
+    return out
+
+
 @router.get("/api/ai/status")
 def api_ai_status(
     request: Request,
     user: UserProfile = Depends(_require_user),
 ) -> Dict[str, Any]:
     enforce_rate_limit("ai_status", f"{user.id}:{client_ip(request)}", max_requests=30, window_seconds=60)
-    return get_provider_status()
+    return _sanitize_ai_diagnostics(get_provider_status())
 
 
 @router.post("/api/ai/verify")
@@ -160,7 +185,7 @@ def api_ai_verify(
     user: UserProfile = Depends(_require_user),
 ) -> Dict[str, Any]:
     enforce_rate_limit("ai_verify", f"{user.id}:{client_ip(request)}", max_requests=10, window_seconds=60)
-    return verify_llm_connection()
+    return _sanitize_ai_diagnostics(verify_llm_connection())
 
 
 @router.post("/api/ai/follow-up-questions")
@@ -207,11 +232,15 @@ async def api_upload_file(
 ) -> Dict[str, Any]:
     if context_id and not can_upload_to_context(context_type, context_id, user):
         raise HTTPException(status_code=403, detail="You do not have permission to upload to this resource.")
-    data = await file.read()
     try:
+        max_bytes = get_max_upload_bytes()
+        data = await file.read(max_bytes + 1)
         return save_uploaded_file(file.filename or "upload", data, user.id, context_type, context_id)
     except UploadError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        logger.exception("Unhandled error during file upload (%s)", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="File upload failed due to a server error.") from exc
 
 
 @router.get("/api/files/{file_id}")
@@ -219,19 +248,43 @@ def api_download_file(
     file_id: str,
     user: UserProfile = Depends(_require_user),
 ):
-    if not get_file_record(file_id):
+    rec = get_file_record(file_id)
+    if not rec:
         raise HTTPException(status_code=404, detail="File not found.")
     if not can_access_file(file_id, user):
         raise HTTPException(status_code=403, detail="You do not have permission to access this file.")
-    found = resolve_uploaded_file(file_id)
-    if not found:
+
+    # Stream local-disk files efficiently with FileResponse
+    local_found = resolve_uploaded_file(file_id)
+    if local_found:
+        path, orig_name = local_found
+        return FileResponse(
+            path,
+            filename=orig_name,
+            content_disposition_type="attachment",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
+
+    # Serve persistent external backends (PostgreSQL BYTEA or Vercel Blob) through auth proxy
+    try:
+        loaded = read_uploaded_file(file_id)
+    except UploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        logger.exception("Unhandled error reading stored file (%s)", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Failed to retrieve stored file.") from exc
+    if not loaded:
         raise HTTPException(status_code=404, detail="File not found.")
-    path, orig_name = found
-    return FileResponse(
-        path,
-        filename=orig_name,
-        content_disposition_type="attachment",
-        headers={"X-Content-Type-Options": "nosniff"},
+    data, orig_name, content_type = loaded
+    safe_ascii = orig_name.replace('"', "_").replace("\r", "_").replace("\n", "_")
+    disposition = f"attachment; filename=\"{safe_ascii}\"; filename*=UTF-8''{quote(orig_name)}"
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": disposition,
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -365,16 +418,31 @@ async def api_upload_project_attachment(
     file: UploadFile = File(...),
     user: UserProfile = Depends(_require_user),
 ) -> Dict[str, Any]:
-    if not can_upload_to_context("project", project_id, user):
-        raise HTTPException(status_code=403, detail="Only the project owner or admin can attach documents.")
-    data = await file.read()
+    # Verify project exists (404) and caller is owner/admin (403) BEFORE reading or persisting bytes.
     try:
-        meta = save_uploaded_file(file.filename or "doc", data, user.id, "project", project_id)
-        return attach_file_to_project(project_id, user, meta)
+        proj = get_marketplace_project(project_id, viewer=user)
+    except MarketplaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    if user.role != "admin" and proj["client_id"] != user.id:
+        raise HTTPException(status_code=403, detail="Only the project owner or admin can attach documents.")
+
+    saved_meta: Optional[Dict[str, Any]] = None
+    try:
+        max_bytes = get_max_upload_bytes()
+        data = await file.read(max_bytes + 1)
+        saved_meta = save_uploaded_file(file.filename or "doc", data, user.id, "project", project_id)
+        return attach_file_to_project(project_id, user, saved_meta)
     except UploadError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     except MarketplaceError as exc:
+        if saved_meta:
+            delete_uploaded_file(saved_meta["id"])
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        if saved_meta:
+            delete_uploaded_file(saved_meta["id"])
+        logger.exception("Unhandled error attaching file to project (%s)", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Attachment upload failed due to a server error.") from exc
 
 
 @router.get("/api/marketplace/projects/{project_id}/matches")

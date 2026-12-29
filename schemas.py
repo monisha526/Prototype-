@@ -438,6 +438,9 @@ class HealthResponse(BaseModel):
     assistant_mode: str = "briefready_local_ai"
     db_backend: str = "sqlite"
     db_pooled: bool = False
+    storage_backend: str = "local"
+    storage_configured: bool = True
+    websocket_supported: bool = True
 
 
 # ---------- Individual User & Client Auth ----------

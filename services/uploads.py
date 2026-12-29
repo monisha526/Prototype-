@@ -1,26 +1,56 @@
-"""Secure file upload storage for project documents, deliverables, and chat attachments.
+"""Secure, persistent file upload storage for project documents, deliverables, and chat attachments.
+
+Supported storage backends (auto-selected safely for local dev & Vercel serverless):
+- `vercel_blob` : Persistent external Vercel Blob storage (when `BLOB_READ_WRITE_TOKEN` is set).
+                  Downloads are proxied through `/api/files/{file_id}` behind auth checks.
+- `postgres`    : Persistent ACID binary storage in PostgreSQL `uploaded_file_blobs` table
+                  (auto-selected when running on Neon PostgreSQL without `BLOB_READ_WRITE_TOKEN`).
+                  Metadata and file bytes commit atomically in a single transaction.
+- `local`       : Local disk directory (`BRIEFREADY_UPLOAD_DIR` or `./uploads`) for local dev & tests.
+                  Refused automatically on Vercel unless explicitly overridden outside read-only paths.
 
 Security controls:
 - Strict allowlist of file extensions (.txt, .pdf, .docx, .png, .jpg, .jpeg, .webp, .zip, .csv)
-- Size limit (10 MB)
+- Size limit (default 10 MB; override via `BRIEFREADY_MAX_UPLOAD_BYTES`)
+- Magic-byte validation for binary formats
 - Random UUID stored filename (never trusts user-supplied path)
-- Path-traversal guard on download (`resolve().relative_to(UPLOAD_DIR.resolve())`)
-- Records metadata in SQLite `uploaded_files` table
+- Path-traversal guard on local disk (`resolve().relative_to(upload_dir.resolve())`)
+- Never exposes credentials, tokens, stack traces, or filesystem paths to clients
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import quote
 
-from services.database import _connect, _utc_now, init_db
+import httpx
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+from services.database import _connect, _utc_now, get_db_backend, init_db
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 ALLOWED_EXTENSIONS = {".txt", ".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp", ".zip", ".csv"}
 DEFAULT_UPLOAD_DIR = Path(__file__).parent.parent / "uploads"
+VERCEL_BLOB_API_BASE = "https://blob.vercel-storage.com"
+VERCEL_BLOB_API_VERSION = "7"
+
+_MIME_TYPES = {
+    ".txt": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".zip": "application/zip",
+}
 
 
 class UploadError(Exception):
@@ -30,10 +60,99 @@ class UploadError(Exception):
         self.message = message
 
 
+def get_max_upload_bytes() -> int:
+    raw = (os.getenv("BRIEFREADY_MAX_UPLOAD_BYTES") or "").strip()
+    if not raw:
+        return DEFAULT_MAX_UPLOAD_BYTES
+    try:
+        return max(1024, int(raw))
+    except ValueError:
+        return DEFAULT_MAX_UPLOAD_BYTES
+
+
+MAX_UPLOAD_BYTES = DEFAULT_MAX_UPLOAD_BYTES
+
+
+def guess_content_type(ext: str) -> str:
+    return _MIME_TYPES.get((ext or "").lower(), "application/octet-stream")
+
+
+def _is_vercel_runtime() -> bool:
+    return bool((os.getenv("VERCEL") or "").strip() or (os.getenv("VERCEL_ENV") or "").strip())
+
+
+def _is_production_env() -> bool:
+    return (os.getenv("BRIEFREADY_ENV") or "").strip().lower() == "production"
+
+
+def _get_blob_token() -> str:
+    return (os.getenv("BLOB_READ_WRITE_TOKEN") or "").strip()
+
+
+def get_storage_backend() -> str:
+    """Resolve the active file storage backend without falling back to ephemeral /tmp on Vercel."""
+    forced = (os.getenv("BRIEFREADY_STORAGE_BACKEND") or "").strip().lower()
+    if forced:
+        if forced not in ("local", "postgres", "vercel_blob"):
+            raise UploadError(
+                503,
+                "File storage backend configuration is invalid on this server.",
+            )
+        if forced == "vercel_blob" and not _get_blob_token():
+            raise UploadError(
+                503,
+                "Persistent file storage is not configured. Missing BLOB_READ_WRITE_TOKEN.",
+            )
+        if forced == "postgres" and get_db_backend() != "postgresql":
+            raise UploadError(
+                503,
+                "Persistent PostgreSQL file storage is selected, but DATABASE_URL is not configured.",
+            )
+        if forced == "local" and _is_vercel_runtime():
+            raise UploadError(
+                503,
+                "Local filesystem storage is unavailable on Vercel serverless. Configure BLOB_READ_WRITE_TOKEN or DATABASE_URL.",
+            )
+        return forced
+
+    if _get_blob_token():
+        return "vercel_blob"
+    if get_db_backend() == "postgresql":
+        return "postgres"
+    if _is_vercel_runtime():
+        raise UploadError(
+            503,
+            "Persistent file storage is not configured on this server. Configure BLOB_READ_WRITE_TOKEN or DATABASE_URL.",
+        )
+    if _is_production_env() and not (os.getenv("BRIEFREADY_UPLOAD_DIR") or "").strip():
+        raise UploadError(
+            503,
+            "Persistent file storage is not configured for production. Configure BLOB_READ_WRITE_TOKEN, DATABASE_URL, or BRIEFREADY_UPLOAD_DIR.",
+        )
+    return "local"
+
+
+def get_storage_info() -> Dict[str, Any]:
+    """Return non-secret storage diagnostics for /api/health."""
+    try:
+        backend = get_storage_backend()
+        return {"storage_backend": backend, "storage_configured": True}
+    except UploadError:
+        return {"storage_backend": "unconfigured", "storage_configured": False}
+
+
 def get_upload_dir() -> Path:
+    """Return and ensure the local upload directory (local backend only)."""
     env_dir = (os.getenv("BRIEFREADY_UPLOAD_DIR") or "").strip()
     target = Path(env_dir) if env_dir else DEFAULT_UPLOAD_DIR
-    target.mkdir(parents=True, exist_ok=True)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.exception("Failed to create upload directory (%s)", type(exc).__name__)
+        raise UploadError(
+            503,
+            "File storage directory is not writable on this server.",
+        ) from exc
     return target
 
 
@@ -54,6 +173,105 @@ def _validate_magic_bytes(ext: str, content: bytes) -> None:
         raise UploadError(400, "Invalid JPEG image signature.")
 
 
+# ---------- Vercel Blob REST Helpers (zero extra SDK dependency) ----------
+
+def _put_vercel_blob(stored_name: str, content: bytes, content_type: str) -> str:
+    token = _get_blob_token()
+    if not token:
+        raise UploadError(503, "Persistent file storage is not configured. Missing BLOB_READ_WRITE_TOKEN.")
+    pathname = quote(f"briefready/{stored_name}", safe="/")
+    url = f"{VERCEL_BLOB_API_BASE}/{pathname}"
+    headers = {
+        "authorization": f"Bearer {token}",
+        "x-api-version": VERCEL_BLOB_API_VERSION,
+        "x-content-type": content_type,
+        "x-add-random-suffix": "1",
+    }
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.put(url, content=content, headers=headers)
+    except httpx.HTTPError as exc:
+        logger.exception("Vercel Blob upload network error (%s)", type(exc).__name__)
+        raise UploadError(502, "Failed to upload file to external storage. Please try again.") from exc
+    if resp.status_code >= 400:
+        logger.error("Vercel Blob upload failed with HTTP %s", resp.status_code)
+        raise UploadError(502, "External file storage rejected the upload.")
+    try:
+        blob_url = str(resp.json().get("url") or "").strip()
+    except Exception as exc:
+        raise UploadError(502, "External file storage returned an unexpected response.") from exc
+    if not blob_url:
+        raise UploadError(502, "External file storage did not return a file location.")
+    return blob_url
+
+
+def _get_vercel_blob(blob_url: str) -> bytes:
+    token = _get_blob_token()
+    headers = {"authorization": f"Bearer {token}"} if token else {}
+    try:
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+            resp = client.get(blob_url, headers=headers)
+    except httpx.HTTPError as exc:
+        logger.exception("Vercel Blob download network error (%s)", type(exc).__name__)
+        raise UploadError(502, "Failed to retrieve file from external storage.") from exc
+    if resp.status_code == 404:
+        raise UploadError(404, "File not found in external storage.")
+    if resp.status_code >= 400:
+        logger.error("Vercel Blob download failed with HTTP %s", resp.status_code)
+        raise UploadError(502, "Failed to retrieve file from external storage.")
+    return resp.content
+
+
+def _delete_vercel_blob_quiet(blob_url: str) -> None:
+    token = _get_blob_token()
+    if not token or not blob_url:
+        return
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            client.post(
+                f"{VERCEL_BLOB_API_BASE}/delete",
+                json={"urls": [blob_url]},
+                headers={
+                    "authorization": f"Bearer {token}",
+                    "x-api-version": VERCEL_BLOB_API_VERSION,
+                },
+            )
+    except Exception:
+        logger.warning("Best-effort cleanup failed for Vercel Blob object.")
+
+
+# ---------- Local Disk Helpers ----------
+
+def _write_local_file(stored_name: str, content: bytes) -> Path:
+    upload_dir = get_upload_dir()
+    dest = (upload_dir / stored_name).resolve()
+    try:
+        dest.relative_to(upload_dir.resolve())
+    except ValueError as exc:
+        raise UploadError(400, "Invalid upload filename.") from exc
+    try:
+        dest.write_bytes(content)
+    except OSError as exc:
+        logger.exception("Failed to write uploaded file to disk (%s)", type(exc).__name__)
+        raise UploadError(503, "File storage is not writable on this server.") from exc
+    return dest
+
+
+def _delete_local_file_quiet(stored_name: str) -> None:
+    if not stored_name:
+        return
+    try:
+        upload_dir = get_upload_dir().resolve()
+        target = (upload_dir / stored_name).resolve()
+        target.relative_to(upload_dir)
+        if target.exists():
+            target.unlink()
+    except Exception:
+        logger.warning("Best-effort cleanup failed for local upload object.")
+
+
+# ---------- Public Upload / Download / Delete API ----------
+
 def save_uploaded_file(
     filename: str,
     content: bytes,
@@ -61,12 +279,14 @@ def save_uploaded_file(
     context_type: str = "project",
     context_id: str = "",
 ) -> Dict[str, Any]:
-    """Validate and persist an uploaded file securely on disk + SQLite metadata."""
+    """Validate and persist an uploaded file securely via the configured storage backend."""
     init_db()
     if not content:
         raise UploadError(400, "Uploaded file is empty.")
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise UploadError(413, "File exceeds maximum allowed size of 10 MB.")
+    max_bytes = get_max_upload_bytes()
+    if len(content) > max_bytes:
+        mb = max_bytes / (1024 * 1024)
+        raise UploadError(413, f"File exceeds maximum allowed size of {mb:g} MB.")
 
     display_name = _safe_display_name(filename)
     ext = Path(display_name).suffix.lower()
@@ -76,25 +296,73 @@ def save_uploaded_file(
 
     _validate_magic_bytes(ext, content)
 
+    backend = get_storage_backend()
     file_id = f"fil_{uuid.uuid4().hex[:12]}"
     stored_name = f"{file_id}{ext}"
-    upload_dir = get_upload_dir()
-    dest = (upload_dir / stored_name).resolve()
-    dest.relative_to(upload_dir.resolve())  # guarantees no path traversal
-    dest.write_bytes(content)
-
+    content_type = guess_content_type(ext)
     now = _utc_now()
-    with _connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO uploaded_files (
-                id, owner_id, context_type, context_id, original_name, stored_name,
-                file_ext, size_bytes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (file_id, owner_id, context_type, context_id, display_name, stored_name, ext, len(content), now),
-        )
-        conn.commit()
+
+    if backend == "postgres":
+        try:
+            with _connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO uploaded_files (
+                        id, owner_id, context_type, context_id, original_name, stored_name,
+                        file_ext, size_bytes, storage_backend, storage_key, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'postgres', ?, ?)
+                    """,
+                    (file_id, owner_id, context_type, context_id, display_name, stored_name, ext, len(content), file_id, now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO uploaded_file_blobs (file_id, content_type, data, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (file_id, content_type, content, now),
+                )
+                conn.commit()
+        except UploadError:
+            raise
+        except Exception as exc:
+            logger.exception("Failed to save uploaded file in PostgreSQL (%s)", type(exc).__name__)
+            raise UploadError(500, "Failed to persist uploaded file.") from exc
+    elif backend == "vercel_blob":
+        blob_url = _put_vercel_blob(stored_name, content, content_type)
+        try:
+            with _connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO uploaded_files (
+                        id, owner_id, context_type, context_id, original_name, stored_name,
+                        file_ext, size_bytes, storage_backend, storage_key, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'vercel_blob', ?, ?)
+                    """,
+                    (file_id, owner_id, context_type, context_id, display_name, stored_name, ext, len(content), blob_url, now),
+                )
+                conn.commit()
+        except Exception as exc:
+            _delete_vercel_blob_quiet(blob_url)
+            logger.exception("Failed to record Vercel Blob upload metadata (%s)", type(exc).__name__)
+            raise UploadError(500, "Failed to save uploaded file metadata.") from exc
+    else:
+        _write_local_file(stored_name, content)
+        try:
+            with _connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO uploaded_files (
+                        id, owner_id, context_type, context_id, original_name, stored_name,
+                        file_ext, size_bytes, storage_backend, storage_key, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'local', ?, ?)
+                    """,
+                    (file_id, owner_id, context_type, context_id, display_name, stored_name, ext, len(content), stored_name, now),
+                )
+                conn.commit()
+        except Exception as exc:
+            _delete_local_file_quiet(stored_name)
+            logger.exception("Failed to record local upload metadata (%s)", type(exc).__name__)
+            raise UploadError(500, "Failed to save uploaded file metadata.") from exc
 
     return {
         "id": file_id,
@@ -104,6 +372,30 @@ def save_uploaded_file(
         "download_url": f"/api/files/{file_id}",
         "created_at": now,
     }
+
+
+def delete_uploaded_file(file_id: str) -> None:
+    """Best-effort cleanup of an uploaded file record and its stored payload."""
+    if not file_id:
+        return
+    try:
+        init_db()
+        with _connect() as conn:
+            row = conn.execute(
+                "SELECT stored_name, COALESCE(storage_backend, 'local') AS storage_backend, storage_key FROM uploaded_files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
+            if not row:
+                return
+            conn.execute("DELETE FROM uploaded_files WHERE id = ?", (file_id,))
+            conn.commit()
+        backend = (row["storage_backend"] or "local").lower()
+        if backend == "vercel_blob" and row["storage_key"]:
+            _delete_vercel_blob_quiet(row["storage_key"])
+        elif backend == "local":
+            _delete_local_file_quiet(row["stored_name"])
+    except Exception:
+        logger.warning("Best-effort cleanup failed for uploaded file %s.", file_id)
 
 
 def get_file_record(file_id: str) -> Optional[Dict[str, Any]]:
@@ -130,7 +422,6 @@ def can_access_file(file_id: str, user) -> bool:
         ctx_type = (f["context_type"] or "").lower()
         ctx_id = (f["context_id"] or "").strip()
 
-        # Project attachment or deliverable on a marketplace project
         if ctx_type in ("project", "marketplace", "milestone") and ctx_id:
             mp = conn.execute(
                 "SELECT client_id, hired_freelancer_id FROM marketplace_projects WHERE id = ?",
@@ -150,7 +441,6 @@ def can_access_file(file_id: str, user) -> bool:
                 if ms and (ms["client_id"] == user.id or ms["hired_freelancer_id"] == user.id):
                     return True
 
-        # Check if attached as a milestone deliverable the user participates in
         ms_ref = conn.execute(
             """
             SELECT mp.client_id, mp.hired_freelancer_id
@@ -163,7 +453,6 @@ def can_access_file(file_id: str, user) -> bool:
             if ms["client_id"] == user.id or ms["hired_freelancer_id"] == user.id:
                 return True
 
-        # Conversation attachment where user is participant
         if ctx_type in ("conversation", "chat", "message") and ctx_id:
             conv = conn.execute(
                 "SELECT client_id, freelancer_id FROM conversations WHERE id = ?",
@@ -184,7 +473,6 @@ def can_access_file(file_id: str, user) -> bool:
             if c["client_id"] == user.id or c["freelancer_id"] == user.id:
                 return True
 
-        # Legacy briefready project / workflow attachment
         if ctx_type == "workflow" and ctx_id:
             wf = conn.execute(
                 "SELECT client_id, client_email, freelancer_email FROM client_workflows WHERE id = ?",
@@ -252,14 +540,14 @@ def can_upload_to_context(context_type: str, context_id: str, user) -> bool:
 
 
 def resolve_uploaded_file(file_id: str) -> Optional[Tuple[Path, str]]:
-    """Return (resolved_path, original_name) or None if missing."""
+    """Return (resolved_path, original_name) for local-disk uploads, or None if missing/non-local."""
     init_db()
     with _connect() as conn:
         row = conn.execute(
-            "SELECT stored_name, original_name FROM uploaded_files WHERE id = ?",
+            "SELECT stored_name, original_name, COALESCE(storage_backend, 'local') AS storage_backend FROM uploaded_files WHERE id = ?",
             (file_id,),
         ).fetchone()
-    if not row:
+    if not row or (row["storage_backend"] or "local").lower() != "local":
         return None
     upload_dir = get_upload_dir().resolve()
     target = (upload_dir / row["stored_name"]).resolve()
@@ -270,3 +558,51 @@ def resolve_uploaded_file(file_id: str) -> Optional[Tuple[Path, str]]:
     if not target.exists():
         return None
     return target, row["original_name"]
+
+
+def read_uploaded_file(file_id: str) -> Optional[Tuple[bytes, str, str]]:
+    """Return (bytes, original_name, content_type) across all backends, or None if missing."""
+    init_db()
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT stored_name, original_name, file_ext,
+                   COALESCE(storage_backend, 'local') AS storage_backend,
+                   storage_key
+            FROM uploaded_files
+            WHERE id = ?
+            """,
+            (file_id,),
+        ).fetchone()
+        if not row:
+            return None
+        backend = (row["storage_backend"] or "local").lower()
+        orig_name = row["original_name"]
+        content_type = guess_content_type(row["file_ext"])
+
+        if backend == "postgres":
+            blob_row = conn.execute(
+                "SELECT data, content_type FROM uploaded_file_blobs WHERE file_id = ?",
+                (file_id,),
+            ).fetchone()
+            if not blob_row:
+                return None
+            raw = blob_row["data"]
+            return bytes(raw), orig_name, blob_row["content_type"] or content_type
+
+    if backend == "vercel_blob":
+        blob_url = (row["storage_key"] or "").strip()
+        if not blob_url:
+            return None
+        return _get_vercel_blob(blob_url), orig_name, content_type
+
+    # Default / legacy local disk backend
+    found = resolve_uploaded_file(file_id)
+    if not found:
+        return None
+    path, name = found
+    try:
+        return path.read_bytes(), name, content_type
+    except OSError as exc:
+        logger.exception("Failed to read local uploaded file (%s)", type(exc).__name__)
+        raise UploadError(500, "Failed to read stored file.") from exc

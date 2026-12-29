@@ -11,6 +11,12 @@
   let activeConvId = null;
   let activeWs = null;
   let pendingAttachment = null;
+  let msgPollTimer = null;
+  let wsReconnectTimer = null;
+  let wsReconnectAttempts = 0;
+  let seenMsgIds = new Set();
+  const MAX_WS_RECONNECTS = 3;
+  const MSG_POLL_INTERVAL_MS = 5000;
 
   function isFreelancerLike() {
     return currentUser && (currentUser.role === "freelancer" || currentUser.role === "user");
@@ -655,16 +661,34 @@
           certificates: parseLines($("fpCerts").value, ["title", "issuer", "year"]),
         }),
       });
-      $("fpMsg").textContent = "✓ Profile saved to SQLite!";
+      $("fpMsg").textContent = `✓ Profile saved to ${window.__briefreadyDbLabel || "database"}!`;
     } catch (err) { $("fpMsg").textContent = err.message; }
   }
 
-  /* ---------- Real-Time WebSocket Messaging ---------- */
+  /* ---------- Real-Time Messaging (WebSocket + Serverless REST Polling) ---------- */
+
+  function stopMsgTimers() {
+    if (msgPollTimer) {
+      clearInterval(msgPollTimer);
+      msgPollTimer = null;
+    }
+    if (wsReconnectTimer) {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
+  }
 
   function closeActiveWs() {
+    stopMsgTimers();
+    wsReconnectAttempts = 0;
     if (activeWs) {
-      try { activeWs.close(); } catch (_) {}
+      const ws = activeWs;
       activeWs = null;
+      ws.onopen = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.onmessage = null;
+      try { ws.close(); } catch (_) {}
     }
   }
 
@@ -725,6 +749,13 @@
   function appendChatBubble(m) {
     const thread = $("msgThread");
     if (!thread) return;
+    if (m && m.id !== undefined && m.id !== null) {
+      const key = String(m.id);
+      if (seenMsgIds.has(key)) return;
+      seenMsgIds.add(key);
+    }
+    const emptyHint = thread.querySelector(".msg-empty-hint");
+    if (emptyHint) emptyHint.remove();
     const isMe = currentUser && m.sender_id === currentUser.id;
     const cleanAtt = m.attachment_url ? safeUrl(m.attachment_url) : "";
     const att = cleanAtt
@@ -744,8 +775,71 @@
     thread.scrollTop = thread.scrollHeight;
   }
 
+  function startRestPolling(convId, statusText) {
+    if (msgPollTimer) return;
+    if ($("msgWsStatus") && statusText) $("msgWsStatus").textContent = statusText;
+    msgPollTimer = setInterval(async () => {
+      const viewEl = $("viewMessages");
+      if (!currentUser || activeConvId !== convId || !viewEl || viewEl.classList.contains("hidden")) {
+        stopMsgTimers();
+        return;
+      }
+      try {
+        const msgs = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/messages`);
+        if (activeConvId === convId) msgs.forEach(appendChatBubble);
+      } catch (_) {}
+    }, MSG_POLL_INTERVAL_MS);
+  }
+
+  function connectChatWebSocket(convId) {
+    if (activeConvId !== convId) return;
+    if (window.__briefreadyWsSupported === false) {
+      startRestPolling(convId, "● Live sync via REST polling (WebSocket unavailable on serverless)");
+      return;
+    }
+    const statusEl = $("msgWsStatus");
+    if (statusEl) statusEl.textContent = wsReconnectAttempts > 0 ? "Reconnecting…" : "Connecting…";
+    try {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws/chat/${encodeURIComponent(convId)}?token=${encodeURIComponent(getSessionToken())}`);
+      activeWs = ws;
+      ws.onopen = () => {
+        if (activeWs !== ws || activeConvId !== convId) return;
+        wsReconnectAttempts = 0;
+        if (msgPollTimer) { clearInterval(msgPollTimer); msgPollTimer = null; }
+        if ($("msgWsStatus")) $("msgWsStatus").textContent = "● Live WebSocket Connected";
+      };
+      ws.onerror = () => {
+        if (activeWs !== ws) return;
+        if ($("msgWsStatus")) $("msgWsStatus").textContent = "Disconnected — switching to REST polling";
+      };
+      ws.onclose = () => {
+        if (activeWs !== ws || activeConvId !== convId) return;
+        activeWs = null;
+        startRestPolling(convId, "Disconnected (REST polling active)");
+        if (wsReconnectAttempts < MAX_WS_RECONNECTS) {
+          wsReconnectAttempts += 1;
+          const delay = 1500 * wsReconnectAttempts;
+          wsReconnectTimer = setTimeout(() => {
+            wsReconnectTimer = null;
+            connectChatWebSocket(convId);
+          }, delay);
+        }
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.type === "message" && data.message) appendChatBubble(data.message);
+        } catch (_) {}
+      };
+    } catch (_) {
+      startRestPolling(convId, "Disconnected (REST polling active)");
+    }
+  }
+
   async function selectConversation(convId) {
     activeConvId = convId;
+    seenMsgIds = new Set();
     closeActiveWs();
     $("msgBodyInput").disabled = false;
     $("msgSendBtn").disabled = false;
@@ -754,21 +848,12 @@
     try {
       const msgs = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/messages`);
       msgs.forEach(appendChatBubble);
-      if (!msgs.length) $("msgThread").innerHTML = '<p class="muted small">No messages yet. Say hello!</p>';
+      if (!msgs.length) $("msgThread").innerHTML = '<p class="muted small msg-empty-hint">No messages yet. Say hello!</p>';
       $("msgActiveTitle").textContent = "Active Project Chat";
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      const ws = new WebSocket(`${proto}://${location.host}/ws/chat/${encodeURIComponent(convId)}?token=${encodeURIComponent(getSessionToken())}`);
-      activeWs = ws;
-      ws.onopen = () => { $("msgWsStatus").textContent = "● Live WebSocket Connected"; };
-      ws.onclose = () => { $("msgWsStatus").textContent = "Disconnected (REST fallback active)"; };
-      ws.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          if (data.type === "message" && data.message) appendChatBubble(data.message);
-        } catch (_) {}
-      };
+      connectChatWebSocket(convId);
       loadConversations();
     } catch (err) {
+      if ($("msgWsStatus")) $("msgWsStatus").textContent = "Disconnected";
       $("msgThread").innerHTML = `<p class="error">${esc(err.message)}</p>`;
     }
   }
@@ -1007,6 +1092,7 @@
   function onLogout() {
     closeActiveWs();
     activeConvId = null;
+    seenMsgIds = new Set();
     pendingAttachment = null;
     [
       "tdStats", "tdProjectsList", "tdWorkflowList", "tdError",
