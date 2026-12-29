@@ -19,6 +19,15 @@ function setSessionToken(tok) {
   else localStorage.removeItem("briefready_session_token");
 }
 
+function getLastRole() {
+  return localStorage.getItem("briefready_last_role") || "user";
+}
+
+function setLastRole(role) {
+  if (role) localStorage.setItem("briefready_last_role", role);
+  else localStorage.removeItem("briefready_last_role");
+}
+
 function authHeaders(extra = {}) {
   const headers = { ...extra };
   const apiToken = getApiToken();
@@ -199,8 +208,49 @@ function showView(view) {
   if (view === "owner_dash") window.BriefReadyMarketplace?.loadOwnerDashboard();
   if (view === "messages") window.BriefReadyMarketplace?.loadConversations();
   if (view === "admin_dash") window.BriefReadyMarketplace?.loadAdminDashboard();
+  closeMobileNav();
   return true;
 }
+
+function openMobileNav() {
+  const sidebar = $("appSidebar");
+  const backdrop = $("sidebarBackdrop");
+  const btn = $("mobileMenuBtn");
+  if (!sidebar) return;
+  sidebar.classList.add("open");
+  backdrop?.classList.add("open");
+  backdrop?.setAttribute("aria-hidden", "false");
+  btn?.setAttribute("aria-expanded", "true");
+  document.body.classList.add("nav-drawer-open");
+}
+
+function closeMobileNav() {
+  const sidebar = $("appSidebar");
+  const backdrop = $("sidebarBackdrop");
+  const btn = $("mobileMenuBtn");
+  if (!sidebar) return;
+  sidebar.classList.remove("open");
+  backdrop?.classList.remove("open");
+  backdrop?.setAttribute("aria-hidden", "true");
+  btn?.setAttribute("aria-expanded", "false");
+  document.body.classList.remove("nav-drawer-open");
+}
+
+$("mobileMenuBtn")?.addEventListener("click", () => {
+  const isOpen = $("appSidebar")?.classList.contains("open");
+  if (isOpen) closeMobileNav();
+  else openMobileNav();
+});
+$("sidebarCloseBtn")?.addEventListener("click", closeMobileNav);
+$("sidebarBackdrop")?.addEventListener("click", closeMobileNav);
+$("mobileAiBtn")?.addEventListener("click", () => {
+  closeMobileNav();
+  $("aiFab")?.click();
+});
+$("mobileAccountBtn")?.addEventListener("click", () => {
+  closeMobileNav();
+  $("topbarAccountBtn")?.click();
+});
 
 function activateTab(tabId) {
   document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
@@ -217,6 +267,7 @@ $("navClientDash")?.addEventListener("click", () => showView("client_dash"));
 $("navOwnerDash")?.addEventListener("click", () => showView("owner_dash"));
 $("navMessages")?.addEventListener("click", () => showView("messages"));
 $("navAdminDash")?.addEventListener("click", () => showView("admin_dash"));
+$("navAssistant")?.addEventListener("click", closeMobileNav);
 $("refreshHistoryBtn").addEventListener("click", loadProjectHistory);
 
 document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -1176,6 +1227,7 @@ function applyUserRoleUI(user) {
 
   if ($("accAvatar")) $("accAvatar").textContent = user ? getInitials(user.full_name) : "GU";
   if ($("topbarAccountBtn")) $("topbarAccountBtn").textContent = user ? getInitials(user.full_name) : "BR";
+  if ($("mobileAccountBtn")) $("mobileAccountBtn").textContent = user ? getInitials(user.full_name) : "BR";
   if ($("accName")) $("accName").textContent = user ? user.full_name : "Guest Preview";
 
   const roleBadge = $("accRoleBadge");
@@ -1276,18 +1328,33 @@ function syncLoginModalText() {
   selectedAuthRole = safeRole;
   const meta = ROLE_MODAL_META[safeRole];
   const isReg = selectedAuthMode === "register";
+  const isClientGroup = safeRole === "client" || safeRole === "project_owner";
 
-  const tabMap = {
-    user: "roleTabUser",
+  const userTab = $("roleTabUser");
+  const clientTab = $("roleTabClient");
+  if (userTab) {
+    userTab.classList.toggle("active", !isClientGroup);
+    userTab.setAttribute("aria-selected", !isClientGroup ? "true" : "false");
+  }
+  if (clientTab) {
+    clientTab.classList.toggle("active", isClientGroup);
+    clientTab.setAttribute("aria-selected", isClientGroup ? "true" : "false");
+  }
+
+  $("subroleGroupUser")?.classList.toggle("hidden", isClientGroup);
+  $("subroleGroupClient")?.classList.toggle("hidden", !isClientGroup);
+
+  const chipMap = {
+    user: "subroleUserBtn",
     freelancer: "roleTabFreelancer",
-    client: "roleTabClient",
+    client: "subroleClientBtn",
     project_owner: "roleTabOwner",
   };
-  Object.entries(tabMap).forEach(([r, id]) => {
+  Object.entries(chipMap).forEach(([r, id]) => {
     const el = $(id);
     if (!el) return;
     el.classList.toggle("active", r === safeRole);
-    el.setAttribute("aria-selected", r === safeRole ? "true" : "false");
+    el.setAttribute("aria-pressed", r === safeRole ? "true" : "false");
   });
 
   $("authModeLogin")?.classList.toggle("active", !isReg);
@@ -1365,10 +1432,16 @@ document.addEventListener("keydown", (e) => {
     if (!$("adminLoginModal")?.classList.contains("hidden")) $("adminLoginModal").classList.add("hidden");
     else if (!$("loginModal")?.classList.contains("hidden")) $("loginModal").classList.add("hidden");
     else if (!$("mpDetailModal")?.classList.contains("hidden")) $("mpDetailModal").classList.add("hidden");
+    else if ($("appSidebar")?.classList.contains("open")) closeMobileNav();
   }
 });
 
 $("roleTabUser")?.addEventListener("click", () => {
+  if (selectedAuthRole !== "user" && selectedAuthRole !== "freelancer") selectedAuthRole = "user";
+  clearAuthErrors();
+  syncLoginModalText();
+});
+$("subroleUserBtn")?.addEventListener("click", () => {
   selectedAuthRole = "user";
   clearAuthErrors();
   syncLoginModalText();
@@ -1379,6 +1452,11 @@ $("roleTabFreelancer")?.addEventListener("click", () => {
   syncLoginModalText();
 });
 $("roleTabClient")?.addEventListener("click", () => {
+  if (selectedAuthRole !== "client" && selectedAuthRole !== "project_owner") selectedAuthRole = "client";
+  clearAuthErrors();
+  syncLoginModalText();
+});
+$("subroleClientBtn")?.addEventListener("click", () => {
   selectedAuthRole = "client";
   clearAuthErrors();
   syncLoginModalText();
@@ -1647,34 +1725,75 @@ $("assignClientBtn")?.addEventListener("click", async () => {
   }
 });
 
+let emailActionModalHandled = false;
+
+async function fetchAuthMeWithRetry() {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch("/api/auth/me", {
+        credentials: "include",
+        headers: authHeaders(),
+      });
+      if (res.status >= 500 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+    }
+  }
+  throw lastErr || new Error("Network error while restoring session.");
+}
+
 async function restoreSessionOnLoad() {
   const hadStoredToken = Boolean(getSessionToken());
+  const prevRole = getLastRole();
   try {
-    const res = await fetch("/api/auth/me", {
-      credentials: "include",
-      headers: authHeaders(),
-    });
+    const res = await fetchAuthMeWithRetry();
     if (res.ok) {
       const user = await res.json();
+      setLastRole(user.role);
       applyUserRoleUI(user);
-      showView(dashboardForRole(user.role));
-      return;
-    }
-    if (res.status === 401 && hadStoredToken) {
-      const errData = await res.json().catch(() => ({}));
-      setSessionToken("");
-      applyUserRoleUI(null);
-      openLoginModal("user");
-      if ($("authError")) {
-        $("authError").textContent = errData.detail || _t("auth.err.sessionExpired", "Your session has expired. Please sign in again.");
+      if (!emailActionModalHandled) {
+        showView(dashboardForRole(user.role));
       }
       return;
     }
-  } catch (_) {}
-  setSessionToken("");
-  applyUserRoleUI(null);
-  if (!sessionStorage.getItem("briefready_guest_dismissed")) {
-    openLoginModal("user");
+    if (res.status === 401) {
+      const errData = await res.json().catch(() => ({}));
+      setSessionToken("");
+      applyUserRoleUI(null);
+      if (emailActionModalHandled) return;
+      if (hadStoredToken) {
+        const msg = errData.detail || _t("auth.err.sessionExpired", "Your session has expired. Please sign in again.");
+        if (prevRole === "admin") {
+          openAdminLoginModal();
+          if ($("adminAuthError")) $("adminAuthError").textContent = msg;
+        } else {
+          openLoginModal(ROLE_MODAL_META[prevRole] ? prevRole : "user");
+          if ($("authError")) $("authError").textContent = msg;
+        }
+        return;
+      }
+      if (!sessionStorage.getItem("briefready_guest_dismissed")) {
+        openLoginModal("user");
+      }
+      return;
+    }
+    // Non-401 error (e.g., transient 502/503/504): keep stored session token intact.
+    applyUserRoleUI(null);
+    return;
+  } catch (err) {
+    // Transient network/cold-start error: do NOT erase a potentially valid session token.
+    console.warn("Session restore temporarily unavailable:", err);
+    applyUserRoleUI(null);
+    return;
   }
 }
 

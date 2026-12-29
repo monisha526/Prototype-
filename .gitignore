@@ -15,3 +15,4 @@ node_modules/
 *.sqlite3
 *.log
 static/app_backup_before_loading_fix.js
+.neon

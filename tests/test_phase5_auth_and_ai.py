@@ -322,8 +322,8 @@ def test_public_demo_accounts_cold_start_and_no_admin_exposure(tmp_path, monkeyp
     app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
     i18n_js = (root / "static" / "i18n.js").read_text(encoding="utf-8")
     assert "DEMO LOGIN CREDENTIALS" in html
-    assert "app.js?v=3.6" in html
-    assert "i18n.js?v=1.0" in html
+    assert "app.js?v=3.7" in html
+    assert "i18n.js?v=1.1" in html
     for dom_id in (
         "viewTeamDash",
         "viewFreelancerDash",

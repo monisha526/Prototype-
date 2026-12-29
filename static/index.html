@@ -2,73 +2,106 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#090811">
+  <meta name="description" content="BriefReady v3.0 — AI-powered project clarity, requirement verification, and freelance marketplace.">
   <title>BriefReady v3.0 — AI-Powered Freelance Marketplace</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%239333ea'/%3E%3Cstop offset='1' stop-color='%23d946ef'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='36' fill='white'%3EB%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=3.5">
+  <link rel="stylesheet" href="/static/styles.css?v=3.6">
 </head>
 <body>
+<a class="skip-link" href="#mainContent">Skip to main content</a>
+
+<!-- Mobile / Tablet Sticky Header (< 1024px) -->
+<header class="mobile-topbar" id="mobileTopbar" aria-label="Mobile navigation header">
+  <button class="icon-btn" id="mobileMenuBtn" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="appSidebar">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+  </button>
+  <div class="brand brand-mobile">
+    <span class="brand-mark brand-mark-sm">B</span>
+    <span class="brand-wordmark">brief<span class="purple">ready</span></span>
+  </div>
+  <div class="mobile-topbar-actions">
+    <button class="icon-btn mobile-ai-btn" id="mobileAiBtn" type="button" aria-label="Open BriefReady AI" title="BriefReady AI">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+    </button>
+    <button class="avatar avatar-btn avatar-sm" id="mobileAccountBtn" type="button" aria-label="Account and sign in">BR</button>
+  </div>
+</header>
+
+<div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+
 <div class="shell">
-  <aside class="sidebar" aria-label="Primary navigation">
-    <div class="brand">
-      <span class="brand-mark">B</span>
-      <span>brief<span class="purple">ready</span><small>PROJECT INTELLIGENCE</small></span>
-    </div>
-    <div class="nav-label" data-i18n="nav.section.marketplace">MARKETPLACE</div>
-    <button class="nav" id="navMarketplace" type="button"><span class="ico">◈</span> <span data-i18n="nav.browseProjects">Browse Projects</span></button>
-    <button class="nav hidden" id="navTeamDash" type="button"><span class="ico">◧</span> <span data-i18n="nav.teamDash">Team Dashboard</span></button>
-    <button class="nav hidden" id="navFreelancerDash" type="button"><span class="ico">✦</span> <span data-i18n="nav.freelancerDash">Freelancer Hub</span></button>
-    <button class="nav hidden" id="navClientDash" type="button"><span class="ico">▣</span> <span data-i18n="nav.clientDash">Client Dashboard</span></button>
-    <button class="nav hidden" id="navOwnerDash" type="button"><span class="ico">◆</span> <span data-i18n="nav.ownerDash">Owner Dashboard</span></button>
-    <button class="nav" id="navMessages" type="button"><span class="ico">✉</span> <span data-i18n="nav.messages">Messages</span><span class="nav-badge hidden" id="msgBadge">0</span></button>
-    <button class="nav hidden" id="navAdminDash" type="button"><span class="ico">⚑</span> <span data-i18n="nav.adminDash">Admin Panel</span></button>
-    <div class="nav-label" data-i18n="nav.section.workspace">WORKSPACE</div>
-    <button class="nav active" id="navAnalyze" type="button"><span class="ico">＋</span> <span id="navAnalyzeLabel" data-i18n="nav.newAnalysis">New Analysis</span></button>
-    <button class="nav" id="navWorkflow" type="button"><span class="ico">⇄</span> <span id="navWorkflowLabel" data-i18n="nav.workflow">Client Workflow</span><span class="nav-badge hidden" id="wfBadge">0</span></button>
-    <button class="nav" id="navHistory" type="button"><span class="ico">◷</span> <span id="navHistoryLabel" data-i18n="nav.history">Project History</span></button>
-    <button class="nav" id="navAssistant" type="button"><span class="ico">✦</span> <span data-i18n="nav.assistant">BriefReady AI</span></button>
-    <a class="nav" href="/docs" target="_blank" rel="noopener"><span class="ico">⌘</span> OpenAPI Docs</a>
-    <div class="nav-label" data-i18n="nav.section.sections">SECTIONS</div>
-    <a class="nav" href="#results" data-jump-tab="tab-evidence"><span class="ico">✓</span> Evidence &amp; Highlights</a>
-    <a class="nav user-only" href="#results" data-jump-tab="tab-risks"><span class="ico">!</span> Conflicts &amp; Risks</a>
-    <a class="nav" href="#results" data-jump-tab="tab-budget"><span class="ico">₹</span> Budget &amp; Effort</a>
-    <a class="nav" href="#results" data-jump-tab="tab-comms"><span class="ico">✉</span> Questions &amp; Reply Pack</a>
-    <a class="nav" href="#results" data-jump-tab="tab-scope"><span class="ico">✦</span> Suggestions &amp; Sim</a>
-    <a class="nav" href="#results" data-jump-tab="tab-brief"><span class="ico">▣</span> Brief &amp; Change Diff</a>
-
-    <!-- UI Language Switcher -->
-    <div class="sidebar-lang">
-      <label for="uiLangSelect" class="nav-label" data-i18n="nav.language">LANGUAGE</label>
-      <select id="uiLangSelect" class="ui-lang-select" aria-label="Interface language"></select>
-    </div>
-
-    <!-- Account Card -->
-    <div class="sidebar-account" id="sidebarAccount">
-      <div class="acc-avatar" id="accAvatar">GU</div>
-      <div class="acc-info">
-        <strong id="accName">Guest Preview</strong>
-        <span class="role-pill role-guest" id="accRoleBadge">GUEST</span>
+  <aside class="sidebar" id="appSidebar" aria-label="Primary navigation">
+    <div class="sidebar-head">
+      <div class="brand">
+        <span class="brand-mark">B</span>
+        <span>brief<span class="purple">ready</span><small>PROJECT INTELLIGENCE</small></span>
       </div>
-      <button class="btn-sm acc-btn" id="openLoginBtn" type="button" data-i18n="nav.signIn">Sign in</button>
-      <button class="btn-sm btn-danger acc-btn hidden" id="logoutBtn" type="button" data-i18n="nav.signOut">Out</button>
+      <button class="icon-btn sidebar-close-btn" id="sidebarCloseBtn" type="button" aria-label="Close navigation menu">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
-    <button class="admin-entry-link" id="openAdminLoginBtn" type="button" data-i18n="nav.adminLogin">Admin / Moderation Login</button>
 
-    <div class="sidebar-bottom">
-      <div class="status-dot warn" id="modeDot"></div>
-      <span id="sidebarMode">Fallback Mode</span>
-      <span class="version">v3.0</span>
+    <nav class="sidebar-nav" aria-label="Application views">
+      <div class="nav-label" data-i18n="nav.section.marketplace">MARKETPLACE</div>
+      <button class="nav" id="navMarketplace" type="button"><span class="ico" aria-hidden="true">◈</span> <span data-i18n="nav.browseProjects">Browse Projects</span></button>
+      <button class="nav hidden" id="navTeamDash" type="button"><span class="ico" aria-hidden="true">◧</span> <span data-i18n="nav.teamDash">Team Dashboard</span></button>
+      <button class="nav hidden" id="navFreelancerDash" type="button"><span class="ico" aria-hidden="true">✦</span> <span data-i18n="nav.freelancerDash">Freelancer Hub</span></button>
+      <button class="nav hidden" id="navClientDash" type="button"><span class="ico" aria-hidden="true">▣</span> <span data-i18n="nav.clientDash">Client Dashboard</span></button>
+      <button class="nav hidden" id="navOwnerDash" type="button"><span class="ico" aria-hidden="true">◆</span> <span data-i18n="nav.ownerDash">Owner Dashboard</span></button>
+      <button class="nav" id="navMessages" type="button"><span class="ico" aria-hidden="true">✉</span> <span data-i18n="nav.messages">Messages</span><span class="nav-badge hidden" id="msgBadge">0</span></button>
+      <button class="nav hidden" id="navAdminDash" type="button"><span class="ico" aria-hidden="true">⚑</span> <span data-i18n="nav.adminDash">Admin Panel</span></button>
+      <div class="nav-label" data-i18n="nav.section.workspace">WORKSPACE</div>
+      <button class="nav active" id="navAnalyze" type="button"><span class="ico" aria-hidden="true">＋</span> <span id="navAnalyzeLabel" data-i18n="nav.newAnalysis">New Analysis</span></button>
+      <button class="nav" id="navWorkflow" type="button"><span class="ico" aria-hidden="true">⇄</span> <span id="navWorkflowLabel" data-i18n="nav.workflow">Client Workflow</span><span class="nav-badge hidden" id="wfBadge">0</span></button>
+      <button class="nav" id="navHistory" type="button"><span class="ico" aria-hidden="true">◷</span> <span id="navHistoryLabel" data-i18n="nav.history">Project History</span></button>
+      <button class="nav" id="navAssistant" type="button"><span class="ico" aria-hidden="true">✦</span> <span data-i18n="nav.assistant">BriefReady AI</span></button>
+      <a class="nav" href="/docs" target="_blank" rel="noopener"><span class="ico" aria-hidden="true">⌘</span> <span>OpenAPI Docs</span></a>
+      <div class="nav-label" data-i18n="nav.section.sections">SECTIONS</div>
+      <a class="nav nav-sub" href="#results" data-jump-tab="tab-evidence"><span class="ico" aria-hidden="true">✓</span> <span>Evidence &amp; Highlights</span></a>
+      <a class="nav nav-sub user-only" href="#results" data-jump-tab="tab-risks"><span class="ico" aria-hidden="true">!</span> <span>Conflicts &amp; Risks</span></a>
+      <a class="nav nav-sub" href="#results" data-jump-tab="tab-budget"><span class="ico" aria-hidden="true">₹</span> <span>Budget &amp; Effort</span></a>
+      <a class="nav nav-sub" href="#results" data-jump-tab="tab-comms"><span class="ico" aria-hidden="true">✉</span> <span>Questions &amp; Reply Pack</span></a>
+      <a class="nav nav-sub" href="#results" data-jump-tab="tab-scope"><span class="ico" aria-hidden="true">✦</span> <span>Suggestions &amp; Sim</span></a>
+      <a class="nav nav-sub" href="#results" data-jump-tab="tab-brief"><span class="ico" aria-hidden="true">▣</span> <span>Brief &amp; Change Diff</span></a>
+    </nav>
+
+    <div class="sidebar-footer-wrap">
+      <!-- UI Language Switcher -->
+      <div class="sidebar-lang">
+        <label for="uiLangSelect" class="nav-label" data-i18n="nav.language">LANGUAGE</label>
+        <select id="uiLangSelect" class="ui-lang-select" aria-label="Interface language"></select>
+      </div>
+
+      <!-- Account Card -->
+      <div class="sidebar-account" id="sidebarAccount">
+        <div class="acc-avatar" id="accAvatar">GU</div>
+        <div class="acc-info">
+          <strong id="accName">Guest Preview</strong>
+          <span class="role-pill role-guest" id="accRoleBadge">GUEST</span>
+        </div>
+        <button class="btn-sm acc-btn" id="openLoginBtn" type="button" data-i18n="nav.signIn">Sign in</button>
+        <button class="btn-sm btn-danger acc-btn hidden" id="logoutBtn" type="button" data-i18n="nav.signOut">Out</button>
+      </div>
+      <button class="admin-entry-link" id="openAdminLoginBtn" type="button" data-i18n="nav.adminLogin">Admin / Moderation Login</button>
+
+      <div class="sidebar-bottom">
+        <div class="status-dot warn" id="modeDot"></div>
+        <span id="sidebarMode">Fallback Mode</span>
+        <span class="version">v3.0</span>
+      </div>
     </div>
   </aside>
 
-  <main class="main">
+  <main class="main" id="mainContent">
     <!-- Persistent Mode Banner -->
     <div id="modeBanner" class="mode-banner">
       <div>
         <strong id="modeBannerTitle">Heuristic Fallback Mode</strong>
         <span id="modeBannerText"> — Rule-based deterministic analysis is active (no LLM API key configured). Never presented as AI.</span>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="mode-banner-actions">
         <button class="btn-sm" id="verifyAiBtn" type="button">Verify AI</button>
         <span class="tag warn" id="modeTag">HUMAN REVIEW REQUIRED</span>
       </div>
@@ -173,7 +206,7 @@
             <input type="file" id="fileInput" accept=".txt,.pdf,.docx">
             <span id="fileName" class="muted small"></span>
           </div>
-          <div style="display:flex;gap:8px;align-items:center">
+          <div class="input-footer-actions">
             <button class="ghost-btn" id="clearBtn" type="button">Clear</button>
             <button class="primary-btn" id="analyseBtn" type="button">Analyse request <span>→</span></button>
           </div>
@@ -475,10 +508,10 @@
       <!-- Guest sign-in prompt -->
       <div id="wfGuestNotice" class="panel hidden">
         <h3>Sign in to use the Client ↔ Freelancer Workflow</h3>
-        <p class="muted">Please sign in as a <strong>Client</strong> (to save drafts &amp; answer questions) or as a <strong>User / Freelancer</strong> (to review splits, give opinions, send questions &amp; approve final responses).</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-          <button class="primary-btn" id="wfLoginClientBtn" type="button">Client Login →</button>
-          <button class="ghost-btn" id="wfLoginUserBtn" type="button">Freelancer / User Login</button>
+        <p class="muted">Please sign in as a <strong>User / Freelancer / Team</strong> member (to review splits, give opinions, send questions &amp; approve final responses) or as a <strong>Client</strong> (to save drafts &amp; answer questions).</p>
+        <div class="btn-group-wrap">
+          <button class="primary-btn" id="wfLoginUserBtn" type="button">User / Freelancer / Team Login →</button>
+          <button class="ghost-btn" id="wfLoginClientBtn" type="button">Client Login</button>
         </div>
       </div>
 
@@ -896,29 +929,33 @@
         <span class="brand-mark">B</span>
         <span>brief<span class="purple">ready</span><small>MARKETPLACE ACCESS</small></span>
       </div>
-      <div style="display:flex;align-items:center;gap:8px">
+      <div class="login-head-controls">
         <select id="modalLangSelect" class="ui-lang-select ui-lang-compact" aria-label="Interface language"></select>
         <button class="va-close" id="closeLoginModalBtn" type="button" aria-label="Close login">✕</button>
       </div>
     </div>
 
-    <div class="role-tabs role-tabs-4" role="tablist" aria-label="Account role">
-      <button class="role-tab active" role="tab" aria-selected="true" data-auth-role="user" id="roleTabUser" type="button">
-        <strong data-i18n="auth.role.user">User / Team</strong>
-        <small data-i18n="auth.role.userSub">Analysis &amp; Review</small>
+    <div class="role-tabs role-tabs-2" role="tablist" aria-label="Primary account type">
+      <button class="role-tab active" role="tab" aria-selected="true" data-auth-group="user" data-auth-role="user" id="roleTabUser" type="button">
+        <strong data-i18n="auth.role.user">User / Freelancer / Team</strong>
+        <small data-i18n="auth.role.userSub">Workspace, Proposals &amp; Analysis</small>
       </button>
-      <button class="role-tab" role="tab" aria-selected="false" data-auth-role="freelancer" id="roleTabFreelancer" type="button">
-        <strong data-i18n="auth.role.freelancer">Freelancer</strong>
-        <small data-i18n="auth.role.freelancerSub">Proposals &amp; Delivery</small>
-      </button>
-      <button class="role-tab" role="tab" aria-selected="false" data-auth-role="client" id="roleTabClient" type="button">
+      <button class="role-tab" role="tab" aria-selected="false" data-auth-group="client" data-auth-role="client" id="roleTabClient" type="button">
         <strong data-i18n="auth.role.client">Client</strong>
-        <small data-i18n="auth.role.clientSub">Shared Briefs</small>
+        <small data-i18n="auth.role.clientSub">Shared Briefs &amp; Hiring</small>
       </button>
-      <button class="role-tab" role="tab" aria-selected="false" data-auth-role="project_owner" id="roleTabOwner" type="button">
-        <strong data-i18n="auth.role.owner">Project Owner</strong>
-        <small data-i18n="auth.role.ownerSub">Post &amp; Manage</small>
-      </button>
+    </div>
+
+    <div class="auth-subrole-bar" id="authSubroleBar" aria-label="Specific account role">
+      <span class="subrole-label">Account type</span>
+      <div class="subrole-group" id="subroleGroupUser">
+        <button class="subrole-chip active" type="button" data-subrole="user" id="subroleUserBtn">Team / Analyst</button>
+        <button class="subrole-chip" type="button" data-subrole="freelancer" data-auth-role="freelancer" id="roleTabFreelancer" data-i18n="auth.role.freelancer">Freelancer</button>
+      </div>
+      <div class="subrole-group hidden" id="subroleGroupClient">
+        <button class="subrole-chip active" type="button" data-subrole="client" id="subroleClientBtn">Client</button>
+        <button class="subrole-chip" type="button" data-subrole="project_owner" data-auth-role="project_owner" id="roleTabOwner" data-i18n="auth.role.owner">Project Owner</button>
+      </div>
     </div>
 
     <h3 id="loginModalTitle">Sign in to User / Team Workspace</h3>
@@ -1026,8 +1063,8 @@
   </div>
 </div>
 
-<script src="/static/i18n.js?v=1.0"></script>
-<script src="/static/app.js?v=3.6"></script>
+<script src="/static/i18n.js?v=1.1"></script>
+<script src="/static/app.js?v=3.7"></script>
 <script src="/static/voice_core.js?v=3.2"></script>
 <script src="/static/voice_assistant.js?v=3.2"></script>
 <script src="/static/ai_assistant.js?v=3.2"></script>
